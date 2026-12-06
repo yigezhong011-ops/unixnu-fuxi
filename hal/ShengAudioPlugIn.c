@@ -64,6 +64,7 @@ enum {kOutCh = 8};
 enum {kFuxiDevicePropertyMute = 'mute'};
 static Float64 gHostTicksPerFrame;
 static void setHostClock(void);
+static Float32 gain(void);
 
 // ---- Kernel service ------------------------------------------------------------------------------------------------------------
 static int mapType(uint32_t type, void **out) {
