@@ -24,6 +24,8 @@ jobs:
         with:
           repository: Mrioosts/UniXNU
           path: UniXNU
+      - name: tools
+        run: brew install blacktop/tap/ipsw
       - name: inspect VirtualAudio.plugin for V57AP (iOS 27.0.1)
         working-directory: UniXNU-fuxi
         run: |
