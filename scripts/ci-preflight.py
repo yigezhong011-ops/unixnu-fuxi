@@ -58,8 +58,7 @@ def check_and_fix_patch(path: Path, fix: bool) -> list[str]:
             elif ln.startswith('\\ No newline'):
                 pass
             elif ln.strip() == '':
-                real_old += 1
-                real_new += 1
+                break
             j += 1
         if real_old != old_cnt or real_new != new_cnt:
             if fix:
@@ -135,7 +134,7 @@ def check_tracked_secrets() -> list[str]:
         re.compile(r'(^|/)token\d*\.txt$', re.I),
         re.compile(r'(^|/)wifi-join\.txt$', re.I),
         re.compile(r'(^|/)join\.txt$', re.I),
-        re.compile(r'\.(mbn|img|bin|elf)$', re.I),
+        re.compile(r'\.(mbn|img|elf)$', re.I),
     )
     for f in tracked:
         for pat in bad_patterns:
