@@ -49,6 +49,8 @@ if macos:
     (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
 else:
     shutil.copy(ROOT / 'hal/Info.plist', bundle / 'Info.plist')
+    if (ROOT / 'hal/graph_configurations.plist').is_file():
+        shutil.copy(ROOT / 'hal/graph_configurations.plist', bundle / 'graph_configurations.plist')
 subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier', 'org.unixnu.sheng.audio', str(bundle)], check=True)
 subprocess.run(['codesign', '--verify', '--strict', str(bundle)], check=True)
 detail = subprocess.run(['codesign', '--display', '--verbose=4', str(bundle)], capture_output=True, text=True, check=True).stderr

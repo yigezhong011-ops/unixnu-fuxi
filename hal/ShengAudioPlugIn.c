@@ -3,7 +3,6 @@
 // stream (the microphones). Samples move through rings shared with the kernel service ShengAudio (package/ShengAudioAbi.h); the service
 // feeds the audio DSP. Objects: the plug-in (1), the device (2), the output stream (3), the input stream (4), the output volume (5).
 #include <CoreAudio/AudioServerPlugIn.h>
-#include <TargetConditionals.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #if __has_feature(ptrauth_calls)
@@ -22,8 +21,19 @@
 #include "ShengAudioAbi.h"
 
 enum {kPlugIn = kAudioObjectPlugInObject, kDevice = 2, kOutStream = 3, kInStream = 4, kVolume = 5};
+// fuxi (Codec impersonation): the HAL answers a device's 'mute' and 'volm' itself, from the control objects of that scope and element; with
+// none for output element 4 (the built-in speaker of VirtualAudio's Codec device) it answers 'who?' and Device_Codec_Aspen throws while it
+// creates the device. A mute and a volume control for output element 4: the mute is the output mute, the volume shares the main one.
+enum {kMute4 = 6, kVolume4 = 7, kLastObject = kVolume4};
+static int isControl(AudioObjectID o) {return o == kVolume || o == kMute4 || o == kVolume4;}
 #define kPlugInBundleID "org.unixnu.sheng.audio"
-#define kDeviceUID "ShengAudioDevice"
+// fuxi (iPhone15,2 identity): the UID of the built-in AOP audio device of iPhone 14 Pro, through which VirtualAudio's D73 routing database
+// builds its built-in ports (speaker, receiver, mics: "AOP Audio-1" at VirtualAudio 0x20b90, 0x443b0, 0x56694 PortUtilities.cpp,
+// 0x2074b0, 0x2aa4ac). That database has no Thunderbolt port, so the iPad's Thunderbolt device gets no route on this identity.
+// VirtualAudio's device factory (0x1e8d38) picks the device class by UID: Codec, Baseband Voice, USB Audio Output, USB IDAM, Speaker,
+// AppleSongbirdDSP, PuffinInput, PuffinOutput, Actuator, AOP Audio-1. The built-in speaker/receiver/mic ports come from Device_Codec_Aspen
+// ("creating a speaker port", VirtualAudio 0x208f84), the class of the "Codec" device: this device answers as that one.
+#define kDeviceUID "Codec"
 #define kModelUID "ShengAudioModel"
 static const Float64 kRate = SHENG_AUDIO_RATE;
 // The time stamp period. It must exceed the safety offset plus an IO cycle, or the audio server never runs IO (i543: 8192, no writes).
@@ -42,6 +52,16 @@ static ShengAudioControl *gControl;
 static int16_t *gOut, *gIn;
 static UInt32 gIoUsers;
 static Float32 gVolume = 1.0f;   // the volume control's scalar (slider position)
+// fuxi (AOP impersonation): the device's output mute, per element. VirtualAudio's Device_Codec_Aspen creates the built-in speaker port
+// only when the "AOP Audio-1" device has kFuxiDevicePropertyMute on the output scope, element 4 (VirtualAudio 0x208f28, address at
+// 0x456ca0); the real AOP device carries one mute per built-in output. Every output element answers, muted state shared.
+static UInt32 gOutMute;
+// The output stream's channels (fuxi, Codec impersonation): VirtualAudio addresses each built-in output by element (the speaker's mute is
+// element 4), and the HAL answers 'who?' for an element past the scope's channel count before the plug-in sees the request, so the
+// device offers 8 output channels. The ring stays stereo: even channels mix into the left, odd ones into the right.
+enum {kOutCh = 8};
+// kAudioDevicePropertyMute ('mute'): no longer declared by the SDK's CoreAudio headers.
+enum {kFuxiDevicePropertyMute = 'mute'};
 static Float64 gHostTicksPerFrame;
 static void setHostClock(void);
 
@@ -79,12 +99,6 @@ static kern_return_t call(uint32_t selector) {return gConnect ? IOConnectCallSca
 // is taken from those two instructions and the service sets the constant (on the shared page it cannot be written from here).
 static void setHostClock(void) {
     ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
-#if TARGET_OS_OSX
-    // macOS keeps the constant in CoreAudio's __TEXT,__const, a code-signed page: rewriting it invalidated the page and the kernel killed
-    // the driver service helper (SIGKILL, Code Signature Invalid, macOS run32). The clock difference stays to be handled another way.
-    diag->host_clock_result = -2;
-    return;
-#endif
     // dlsym signs the pointer for an arm64e caller: the code is read through the stripped address and called through the signed one
     // (an arm64 build sees the signature bits only in an arm64e server, and neither reads nor calls through them).
     void *const signed_symbol = dlsym(RTLD_DEFAULT, "AudioGetHostClockFrequency");
@@ -129,33 +143,7 @@ static ULONG AddRef(void *self) {(void)self; return atomic_fetch_add(&gRefs, 1) 
 static ULONG Release(void *self) {(void)self; UInt32 r = atomic_load(&gRefs); if (r) r = atomic_fetch_sub(&gRefs, 1) - 1; return r;}
 
 // Connects at once, so the service sees the audio server load the plug-in; a failure here is retried at the first StartIO.
-// The I/O thread runs this image's code and data every cycle. Under memory pressure a page of them that was paged out costs the
-// cycle a page-in (the audio server counts it as an overload with "PageFaultsOnIOThread"), so the image's segments stay resident.
-// A refused mlock (a sandbox or a limit) changes nothing.
-#include <mach-o/dyld.h>
-#include <mach-o/loader.h>
-#include <sys/mman.h>
-static void keepImageResident(void) {
-    Dl_info info;
-    if (!dladdr((const void *)&keepImageResident, &info) || !info.dli_fbase) return;
-    const struct mach_header_64 *header = info.dli_fbase;
-    if (header->magic != MH_MAGIC_64) return;
-    intptr_t slide = 0;
-    const struct load_command *command = (const struct load_command *)(header + 1);
-    const struct load_command *first = command;
-    for (uint32_t i = 0; i < header->ncmds; ++i, command = (const struct load_command *)((const uint8_t *)command + command->cmdsize)) {
-        const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
-        if (command->cmd == LC_SEGMENT_64 && !strcmp(segment->segname, "__TEXT")) slide = (intptr_t)header - (intptr_t)segment->vmaddr;
-    }
-    command = first;
-    for (uint32_t i = 0; i < header->ncmds; ++i, command = (const struct load_command *)((const uint8_t *)command + command->cmdsize)) {
-        const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
-        if (command->cmd != LC_SEGMENT_64 || !segment->vmsize || !strcmp(segment->segname, "__LINKEDIT")) continue;
-        (void)mlock((const void *)(uintptr_t)(segment->vmaddr + (uint64_t)slide), (size_t)segment->vmsize);
-    }
-}
 static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRef host) {
-    keepImageResident();
     (void)d;
     gHost = host;
     pthread_mutex_lock(&gLock);
@@ -194,10 +182,12 @@ static void trace(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 k
 
 static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t pid, const AudioObjectPropertyAddress *a, Boolean *out) {
     (void)d; (void)pid;
-    *out = (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+    *out = ((o == kVolume || o == kVolume4) && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+           (o == kMute4 && a->mSelector == kAudioBooleanControlPropertyValue) ||
            ((o == kOutStream || o == kInStream) && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat ||
                                                      a->mSelector == kAudioStreamPropertyIsActive)) ||
-           (o == kDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate);
+           (o == kDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) ||
+           (o == kDevice && a->mSelector == kFuxiDevicePropertyMute && a->mScope == kAudioObjectPropertyScopeOutput);
     return HasProperty(d, o, pid, a) ? 0 : kAudioHardwareUnknownPropertyError;
 }
 
@@ -207,10 +197,16 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o
 static const Float32 kMinDb = -36.0f;
 static Float32 toDb(Float32 scalar) {const Float32 r = 1.0f - (scalar < 0 ? 0 : scalar > 1 ? 1 : scalar); return kMinDb * r * r;}
 static Float32 toScalar(Float32 db) {return db <= kMinDb ? 0.0f : db >= 0 ? 1.0f : 1.0f - sqrtf(db / kMinDb);}
-static Float32 gain(void) {return gVolume <= 0.0f ? 0.0f : powf(10.0f, toDb(gVolume) / 20.0f);}
+static Float32 gain(void) {return gOutMute || gVolume <= 0.0f ? 0.0f : powf(10.0f, toDb(gVolume) / 20.0f);}
 
 static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 size, const void *data) {
-    if (o == kVolume && size >= sizeof(Float32)) {
+    if (o == kMute4 && a->mSelector == kAudioBooleanControlPropertyValue) {
+        if (size < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+        gOutMute = *(const UInt32 *)data ? 1 : 0;
+        gHost->PropertiesChanged(gHost, kMute4, 1, a);
+        return 0;
+    }
+    if ((o == kVolume || o == kVolume4) && size >= sizeof(Float32)) {
         Float32 v = *(const Float32 *)data;
         if (a->mSelector == kAudioLevelControlPropertyDecibelValue) v = toScalar(v);
         else if (a->mSelector != kAudioLevelControlPropertyScalarValue) return kAudioHardwareUnknownPropertyError;
@@ -223,11 +219,18 @@ static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a
         AudioObjectPropertyAddress changed[2] = {{kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
                                                  {kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}};
         gHost->PropertiesChanged(gHost, kVolume, 2, changed);
+        gHost->PropertiesChanged(gHost, kVolume4, 2, changed);
         return 0;
     }
     if ((o == kOutStream || o == kInStream) && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat)) {
         const AudioStreamBasicDescription *f = data;
-        return size >= sizeof *f && f->mSampleRate == kRate && f->mChannelsPerFrame == (o == kOutStream ? 2u : 1u) ? 0 : kAudioDeviceUnsupportedFormatError;
+        return size >= sizeof *f && f->mSampleRate == kRate && f->mChannelsPerFrame == (o == kOutStream ? (UInt32)kOutCh : 1u) ? 0 : kAudioDeviceUnsupportedFormatError;
+    }
+    if (o == kDevice && a->mSelector == kFuxiDevicePropertyMute && a->mScope == kAudioObjectPropertyScopeOutput) {
+        if (size < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+        gOutMute = *(const UInt32 *)data ? 1 : 0;
+        gHost->PropertiesChanged(gHost, kDevice, 1, a);
+        return 0;
     }
     if (o == kDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate)
         return size >= sizeof(Float64) && *(const Float64 *)data == kRate ? 0 : kAudioDeviceUnsupportedFormatError;
@@ -264,7 +267,7 @@ static UInt32 objects(AudioObjectID o, AudioObjectPropertyScope scope, AudioObje
     else if (o == kDevice) {
         if (scope != kAudioObjectPropertyScopeInput) list[n++] = kOutStream;
         if (scope != kAudioObjectPropertyScopeOutput) list[n++] = kInStream;
-        if (scope != kAudioObjectPropertyScopeInput) list[n++] = kVolume;
+        if (scope != kAudioObjectPropertyScopeInput) {list[n++] = kVolume; list[n++] = kMute4; list[n++] = kVolume4;}
     }
     return n;
 }
@@ -274,7 +277,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
     const AudioObjectPropertySelector s = a->mSelector;
     // Lists every object answers, empty here: custom properties ('cust'), and on the plug-in its boxes and clock devices. The audio
     // server's device manager reads them for each new device and drops a device whose answer is an unknown-property error (i525).
-    if (o <= kVolume && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
+    if (o <= kLastObject && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
         s == kAudioPlugInPropertyClockDeviceList) && o == kPlugIn) || ((s == 'taps') && (o == kOutStream || o == kInStream)))) {
         *outDataSize = 0;
         return 0;
@@ -314,12 +317,21 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         // Private device properties the audio server reads for each new device (i526: 'accs' and 'auto' were its last unanswered ones).
         case 'accs': REPLY(UInt32, 0);
         case 'auto': REPLY(UInt32, 0);
+        // 'dpel' (fuxi, AOP impersonation): the private device property VirtualAudio asks the "AOP Audio-1" device next; CoreAudio's
+        // AMCP::HAL::get_hal_property_value_type_code gives it type 3, a UInt32 (as 'tran', 'ltnc', 'dflt'). Enabled.
+        case 'dpel': REPLY(UInt32, 1);
+        // 'cfsz' (fuxi): a UInt32 (CoreAudio type code 3) VirtualAudio asks the Codec device while it builds the speaker's DSP chain
+        // (DSPChainUtilities, VirtualAudio 0x35804c), which then dereferenced a null graph and crashed the audio server. One period.
+        case 'cfsz': REPLY(UInt32, SHENG_AUDIO_PERIOD_FRAMES);
+        case kFuxiDevicePropertyMute:
+            if (a->mScope != kAudioObjectPropertyScopeOutput) return kAudioHardwareUnknownPropertyError;
+            REPLY(UInt32, gOutMute);
         case kAudioObjectPropertyElementName: REPLY_STR("");
         case kAudioDevicePropertyConfigurationApplication: REPLY_STR("com.apple.Preferences");
         // Thunderbolt: the audio server's routing layer makes a device of this transport a driver device with one output and one input
         // port of its own. Built-in devices are only used through Apple's port descriptions, and a USB device must carry a USB location
         // ('lcID') that the HAL does not take from a plug-in (i529).
-        case kAudioDevicePropertyTransportType: REPLY(UInt32, kAudioDeviceTransportTypeThunderbolt);
+        case kAudioDevicePropertyTransportType: REPLY(UInt32, kAudioDeviceTransportTypeBuiltIn);
         case kAudioDevicePropertyRelatedDevices: REPLY(AudioObjectID, kDevice);
         case kAudioDevicePropertyClockDomain: REPLY(UInt32, 0);
         case kAudioDevicePropertyDeviceIsAlive: REPLY(UInt32, 1);
@@ -343,7 +355,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
             *outDataSize = 2 * sizeof(UInt32); return 0;
         }
         case kAudioDevicePropertyPreferredChannelLayout: {
-            const UInt32 channels = a->mScope == kAudioObjectPropertyScopeInput ? 1 : 2;
+            const UInt32 channels = a->mScope == kAudioObjectPropertyScopeInput ? 1 : kOutCh;
             const UInt32 bytes = (UInt32)(offsetof(AudioChannelLayout, mChannelDescriptions) + channels * sizeof(AudioChannelDescription));
             if (inDataSize < bytes) return kAudioHardwareBadPropertySizeError;
             AudioChannelLayout *l = outData;
@@ -351,17 +363,18 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
             l->mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
             l->mNumberChannelDescriptions = channels;
             l->mChannelDescriptions[0].mChannelLabel = channels == 1 ? kAudioChannelLabel_Mono : kAudioChannelLabel_Left;
-            if (channels == 2) l->mChannelDescriptions[1].mChannelLabel = kAudioChannelLabel_Right;
+            if (channels > 1) l->mChannelDescriptions[1].mChannelLabel = kAudioChannelLabel_Right;
+            for (UInt32 c = 2; c < channels; ++c) l->mChannelDescriptions[c].mChannelLabel = (AudioChannelLabel)(kAudioChannelLabel_Discrete_0 + c);
             *outDataSize = bytes; return 0;
         }
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams:
         case kAudioObjectPropertyControlList: {
-            AudioObjectID list[3];
+            AudioObjectID list[8];
             UInt32 n = objects(kDevice, a->mScope, list), out = 0;
             for (UInt32 i = 0; i < n; ++i) {
-                if (s == kAudioDevicePropertyStreams && list[i] == kVolume) continue;
-                if (s == kAudioObjectPropertyControlList && list[i] != kVolume) continue;
+                if (s == kAudioDevicePropertyStreams && isControl(list[i])) continue;
+                if (s == kAudioObjectPropertyControlList && !isControl(list[i])) continue;
                 if ((out + 1) * sizeof(AudioObjectID) > inDataSize) break;
                 ((AudioObjectID *)outData)[out++] = list[i];
             }
@@ -371,7 +384,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         }
     case kOutStream:
     case kInStream: {
-        const UInt32 channels = o == kOutStream ? 2 : 1;
+        const UInt32 channels = o == kOutStream ? kOutCh : 1;
         switch (s) {
         case kAudioObjectPropertyBaseClass: REPLY(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass: REPLY(AudioClassID, kAudioStreamClassID);
@@ -393,14 +406,26 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         default: return kAudioHardwareUnknownPropertyError;
         }
     }
+    case kMute4:
+        switch (s) {
+        case kAudioObjectPropertyBaseClass: REPLY(AudioClassID, kAudioBooleanControlClassID);
+        case kAudioObjectPropertyClass: REPLY(AudioClassID, kAudioMuteControlClassID);
+        case kAudioObjectPropertyOwner: REPLY(AudioObjectID, kDevice);
+        case kAudioObjectPropertyOwnedObjects: *outDataSize = 0; return 0;
+        case kAudioControlPropertyScope: REPLY(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
+        case kAudioControlPropertyElement: REPLY(AudioObjectPropertyElement, 4);
+        case kAudioBooleanControlPropertyValue: REPLY(UInt32, gOutMute);
+        default: return kAudioHardwareUnknownPropertyError;
+        }
     case kVolume:
+    case kVolume4:
         switch (s) {
         case kAudioObjectPropertyBaseClass: REPLY(AudioClassID, kAudioLevelControlClassID);
         case kAudioObjectPropertyClass: REPLY(AudioClassID, kAudioVolumeControlClassID);
         case kAudioObjectPropertyOwner: REPLY(AudioObjectID, kDevice);
         case kAudioObjectPropertyOwnedObjects: *outDataSize = 0; return 0;
         case kAudioControlPropertyScope: REPLY(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
-        case kAudioControlPropertyElement: REPLY(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
+        case kAudioControlPropertyElement: REPLY(AudioObjectPropertyElement, o == kVolume4 ? 4 : kAudioObjectPropertyElementMain);
         case kAudioLevelControlPropertyScalarValue: REPLY(Float32, gVolume);
         case kAudioLevelControlPropertyDecibelValue: REPLY(Float32, toDb(gVolume));
         case kAudioLevelControlPropertyDecibelRange: REPLY(AudioValueRange, ((AudioValueRange){kMinDb, 0.0}));
@@ -491,7 +516,11 @@ static Boolean hookHas(AudioObjectID o, const AudioObjectPropertyAddress *a) {
     return r;
 }
 static void hookThrow(void *thrown, void *type, void (*destroy)(void *)) {
+#if __has_feature(ptrauth_calls)
+    const uintptr_t at = (uintptr_t)ptrauth_strip(__builtin_return_address(0), ptrauth_key_return_address) - gVaBase;
+#else
     const uintptr_t at = (uintptr_t)__builtin_return_address(0) - gVaBase;
+#endif
     const UInt32 first = thrown ? *(const UInt32 *)thrown : 0;
     const char *name = type ? ((const char *const *)type)[1] : "";
     if (gControl) {
@@ -559,6 +588,225 @@ __attribute__((unused)) static void imageAdded(const struct mach_header *h, intp
 // arm64e (iPadOS 27's server): the symbol pointers are authenticated with their slot address, so a plain rebind faults; the trace is off.
 #if !__has_feature(ptrauth_calls)
 __attribute__((constructor)) static void watchAudioServer(void) {_dyld_register_func_for_add_image(imageAdded);}
+#else
+// fuxi (iOS 17.7 21H16 as iPhone15,2, 2026-11-13): VirtualAudio gates its USB-C / Thunderbolt route support on two MobileGestalt answers,
+// in a dozen accessors of the form MGGetBoolAnswer("YiUtBQygkHRhLcdO3LFB4A") && MGGetBoolAnswer("DeviceSupportsUSBTypeC") (VirtualAudio
+// at 0x112778, 0x12746c, 0x18db6c, ...). iPhone15,2 has a Lightning port, so both are false: the plug-in's Thunderbolt device gets no route
+// and every audio session reports zero outputs (FSB:au probe: outs0 in Preferences' RingtonePreview session), so the server never starts
+// IO. sheng's iPad (USB-C) answers true. Only VirtualAudio's import of MGGetBoolAnswer is rebound, in this process (the audio server):
+// its stub is adrp/add x17 = slot, ldr x16, braa x16, x17 (__auth_stubs), so the hook is signed with key IA and the slot address. The
+// real function comes from dlsym (a signed function pointer), so the old slot value is never authenticated. Every distinct key it asks
+// is put into the trace (the key's last four characters; kind 4 | 0x100 when the real answer is true | 0x200 when forced).
+#include <ptrauth.h>
+static Boolean (*gRealMG)(CFStringRef);
+static Boolean hookMG(CFStringRef q) {
+    const Boolean real = gRealMG ? gRealMG(q) : 0;
+    char key[80] = "";
+    if (q) CFStringGetCString(q, key, sizeof key, kCFStringEncodingUTF8);
+    const int force = !strcmp(key, "DeviceSupportsUSBTypeC") || !strcmp(key, "YiUtBQygkHRhLcdO3LFB4A");
+    const size_t n = strlen(key);
+    if (gControl && n >= 4) {
+        const AudioObjectPropertyAddress t = {(UInt32)(uint8_t)key[n - 4] << 24 | (UInt32)(uint8_t)key[n - 3] << 16 |
+                                                  (UInt32)(uint8_t)key[n - 2] << 8 | (uint8_t)key[n - 1],
+                                              kAudioObjectPropertyScopeGlobal, 0};
+        trace(0, &t, 4u | (real ? 0x100u : 0u) | (force ? 0x200u : 0u), 0);
+    }
+    return force ? 1 : real;
+}
+// The product VirtualAudio picks its compiled-in routing database by (MGGetProductType, mapped at VirtualAudio 0x6e3dc): the value goes
+// into the trace as its own selector, kind 4 | 0x400.
+static uint64_t (*gRealPT)(void);
+static uint64_t hookPT(void) {
+    const uint64_t v = gRealPT ? gRealPT() : 0;
+    if (gControl) {
+        const AudioObjectPropertyAddress t = {(UInt32)v, kAudioObjectPropertyScopeGlobal, 0};
+        trace(0, &t, 4u | 0x400u, 0);
+    }
+    return v;
+}
+// VirtualAudio's fopen: a path it cannot open (its file reader throws "Could not construct", VirtualAudio 0x17296c, and the plug-in
+// then answers "not initialized yet") goes into the control page's paths area, the end of the path kept.
+static void notePath(const char *tag, const char *path) {
+    if (!gControl) return;
+    static atomic_uint used;
+    const unsigned slot = atomic_fetch_add(&used, 1);
+    if (slot >= SHENG_AUDIO_PATHS_SLOTS) return;
+    char *const out = (char *)gControl + SHENG_AUDIO_PATHS_OFFSET + slot * SHENG_AUDIO_PATH_BYTES;
+    const size_t room = SHENG_AUDIO_PATH_BYTES - 3, n = strlen(path), keep = n < room ? n : room;
+    out[0] = tag[0]; out[1] = tag[1];
+    memcpy(out + 2, path + n - keep, keep);
+    out[2 + keep] = 0;
+}
+static FILE *(*gRealFopen)(const char *, const char *);
+static FILE *hookFopen(const char *path, const char *mode) {
+    // fuxi: AID8006's VAD graph configurations come from this bundle's copy, which has no speaker_* entry: their closed-loop HAL speaker
+    // protection ('clhs') needs the speaker's factory Thiele-Small data, missing here ("FDR doesn't have Speaker Thiele-Small data"), and
+    // VirtualAudio then dereferenced a null DSP graph (0x358478) and crashed the audio server in a loop. Without them it takes its own
+    // fallback, "Speaker Protection DSP missing for speaker route. Output will be manually attenuated by -20dB".
+    if (path && gRealFopen && strstr(path, "/VAD/graph_configurations.plist")) {
+        Dl_info info;
+        if (dladdr((const void *)hookFopen, &info) && info.dli_fname) {
+            char own[1024];
+            const char *slash = strrchr(info.dli_fname, '/');
+            const size_t dir = slash ? (size_t)(slash - info.dli_fname) : 0;
+            if (dir && dir + 32 < sizeof own) {
+                memcpy(own, info.dli_fname, dir);
+                strcpy(own + dir, "/graph_configurations.plist");
+                FILE *const g = gRealFopen(own, mode);
+                if (g) return g;
+                notePath("G ", own);
+            }
+        }
+    }
+    FILE *const f = gRealFopen ? gRealFopen(path, mode) : NULL;
+    if (!f && path) notePath("F ", path);
+    return f;
+}
+// The failing path of VirtualAudio's device tree reads (EDTUtilsImpl.h: "IORegistryEntryFromPath %s returned MACH_PORT_NULL"), into the
+// same paths area as fopen's, with an "R " prefix.
+static io_registry_entry_t (*gRealIorPath)(mach_port_t, const char *);
+static io_registry_entry_t hookIorPath(mach_port_t port, const char *path) {
+    const io_registry_entry_t e = gRealIorPath ? gRealIorPath(port, path) : 0;
+    if (!e && path) notePath("R ", path);
+    return e;
+}
+// VirtualAudio's own error log lines (os_log type error or fault): this device has no readable unified log, so each line is decoded
+// here (format and its encoded arguments: strings dereferenced, scalars printed) and sent as an IOKit beacon "ShengVA:<text>", which
+// the kernel's IOKit probe always logs (the "Sheng" keyword). At most 80 lines, each format once per distinct first argument.
+static void (*gRealOsLog)(void *, void *, uint8_t, const char *, uint8_t *, uint32_t);
+static void vaBeacon(const char *text) {
+    char name[200];
+    snprintf(name, sizeof name, "ShengVA:%s", text);
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(name));
+    if (s) IOObjectRelease(s);
+}
+static void hookOsLog(void *dso, void *log, uint8_t type, const char *format, uint8_t *buf, uint32_t size) {
+    static atomic_uint sent;
+    // Errors always; other levels only when the format names the built-in device path (AOP impersonation, 2026-11-13).
+    const int wanted = format && (type >= 0x10 || strstr(format, "AOP") || strstr(format, "Codec") || strstr(format, "Speaker") ||
+                                  strstr(format, "ort") || strstr(format, "ransducer") || strstr(format, "PhysicalDevice") ||
+                                  strstr(format, "UID") || strstr(format, "Built") || strstr(format, "opology"));
+    if (wanted && buf && size >= 2 && atomic_load(&sent) < 160) {
+        char out[400];
+        size_t o = 0;
+        uint32_t at = 2;
+        const unsigned count = buf[1];
+        const char *f = format;
+        for (unsigned arg = 0; *f && o < sizeof out - 2;) {
+            if (*f != '%') {out[o++] = *f++; continue;}
+            ++f;
+            if (*f == '%') {out[o++] = *f++; continue;}
+            while (*f && !strchr("sdiuxXpcfg@", *f)) ++f;   // flags, width, length, {public}
+            if (!*f) break;
+            const char conv = *f++;
+            if (arg >= count || at + 2 > size) {o += (size_t)snprintf(out + o, sizeof out - o, "?"); continue;}
+            const uint8_t desc = buf[at], len = buf[at + 1];
+            const uint8_t *data = buf + at + 2;
+            at += 2u + len; ++arg;
+            if (o >= sizeof out - 2) break;
+            if ((desc >> 4) == 2 && len == 8) {          // string: a pointer
+                const char *s = *(const char *const *)(const void *)data;
+                o += (size_t)snprintf(out + o, sizeof out - o, "%.80s", s ? s : "(null)");
+            } else if (len == 4) {
+                int32_t v; memcpy(&v, data, 4);
+                o += (size_t)snprintf(out + o, sizeof out - o, conv == 'x' || conv == 'X' ? "%x" : "%d", v);
+            } else if (len == 8) {
+                int64_t v; memcpy(&v, data, 8);
+                o += (size_t)snprintf(out + o, sizeof out - o, conv == 'x' || conv == 'X' || conv == 'p' ? "%llx" : "%lld", (long long)v);
+            } else {
+                o += (size_t)snprintf(out + o, sizeof out - o, "<%u>", len);
+            }
+            (void)conv;
+        }
+        if (o > sizeof out - 1) o = sizeof out - 1;
+        out[o] = 0;
+        // drop the "%25s:%-5d " file:line prefix's padding
+        const char *text = out;
+        while (*text == ' ') ++text;
+        static uint64_t seen[192];
+        uint64_t key = 1469598103934665603ULL;
+        for (const char *c = text; *c && c < text + 120; ++c) key = (key ^ (uint8_t)*c) * 1099511628211ULL;
+        unsigned n = atomic_load(&sent), dup = 0;
+        for (unsigned i = 0; i < n && i < 192; ++i) if (seen[i] == key) {dup = 1; break;}
+        if (!dup) {
+            n = atomic_fetch_add(&sent, 1);
+            if (n < 192) seen[n] = key;
+            vaBeacon(text);
+        }
+    }
+    if (gRealOsLog) gRealOsLog(dso, log, type, format, buf, size);
+}
+static void rebindMG(const struct mach_header_64 *h, intptr_t slide) {
+    const struct load_command *lc = (const void *)(h + 1);
+    const struct segment_command_64 *linkedit = NULL;
+    const struct symtab_command *symtab = NULL;
+    const struct dysymtab_command *dysymtab = NULL;
+    for (uint32_t i = 0; i < h->ncmds; ++i, lc = (const void *)((const uint8_t *)lc + lc->cmdsize)) {
+        if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)lc)->segname, SEG_LINKEDIT)) linkedit = (const void *)lc;
+        else if (lc->cmd == LC_SYMTAB) symtab = (const void *)lc;
+        else if (lc->cmd == LC_DYSYMTAB) dysymtab = (const void *)lc;
+    }
+    if (!linkedit || !symtab || !dysymtab) return;
+    if (!gRealMG) gRealMG = (Boolean (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGGetBoolAnswer");
+    // The diagnostic hooks of the non-arm64e build as well (failing HAL calls and C++ throws of VirtualAudio, kinds 4 and 8 of the trace),
+    // with the real functions from dlsym instead of the old slot values.
+    if (!gRealGet) gRealGet = dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData");
+    if (!gRealGetSize) gRealGetSize = dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyDataSize");
+    if (!gRealHas) gRealHas = dlsym(RTLD_DEFAULT, "AudioObjectHasProperty");
+    if (!gRealThrow) gRealThrow = dlsym(RTLD_DEFAULT, "__cxa_throw");
+    if (!gRealPT) gRealPT = (uint64_t (*)(void))dlsym(RTLD_DEFAULT, "MGGetProductType");
+    if (!gRealFopen) gRealFopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_DEFAULT, "fopen");
+    if (!gRealIorPath) gRealIorPath = (io_registry_entry_t (*)(mach_port_t, const char *))dlsym(RTLD_DEFAULT, "IORegistryEntryFromPath");
+    if (!gRealOsLog) gRealOsLog = (void (*)(void *, void *, uint8_t, const char *, uint8_t *, uint32_t))dlsym(RTLD_DEFAULT, "_os_log_impl");
+    static const char *const names[] = {"_MGGetBoolAnswer", "_AudioObjectGetPropertyData", "_AudioObjectGetPropertyDataSize",
+                                        "_AudioObjectHasProperty", "___cxa_throw", "_MGGetProductType", "_fopen", "_IORegistryEntryFromPath",
+                                        "__os_log_impl"};
+    void *const fns[] = {(void *)hookMG, (void *)hookGet, (void *)hookGetSize, (void *)hookHas, (void *)hookThrow, (void *)hookPT,
+                         (void *)hookFopen, (void *)hookIorPath, (void *)hookOsLog};
+    void *const have[] = {(void *)gRealMG, (void *)gRealGet, (void *)gRealGetSize, (void *)gRealHas, (void *)gRealThrow, (void *)gRealPT,
+                          (void *)gRealFopen, (void *)gRealIorPath, (void *)gRealOsLog};
+    const uintptr_t base = (uintptr_t)slide + linkedit->vmaddr - linkedit->fileoff;
+    const struct nlist_64 *syms = (const void *)(base + symtab->symoff);
+    const char *strs = (const char *)(base + symtab->stroff);
+    const uint32_t *indirect = (const void *)(base + dysymtab->indirectsymoff);
+    lc = (const void *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; ++i, lc = (const void *)((const uint8_t *)lc + lc->cmdsize)) {
+        if (lc->cmd != LC_SEGMENT_64) continue;
+        const struct segment_command_64 *seg = (const void *)lc;
+        const struct section_64 *sect = (const void *)(seg + 1);
+        for (uint32_t s = 0; s < seg->nsects; ++s, ++sect) {
+            if ((sect->flags & SECTION_TYPE) != S_NON_LAZY_SYMBOL_POINTERS || strcmp(sect->sectname, "__auth_got")) continue;
+            void **slots = (void **)((uintptr_t)slide + sect->addr);
+            for (uint64_t k = 0; k < sect->size / sizeof(void *); ++k) {
+                const uint32_t index = indirect[sect->reserved1 + k];
+                if (index & (INDIRECT_SYMBOL_ABS | INDIRECT_SYMBOL_LOCAL)) continue;
+                const char *name = strs + syms[index].n_un.n_strx;
+                unsigned n = 0;
+                while (n < 9 && strcmp(name, names[n])) ++n;
+                if (n == 9 || !have[n]) continue;
+                void *const hook = ptrauth_sign_unauthenticated(ptrauth_strip(fns[n], ptrauth_key_function_pointer), ptrauth_key_asia,
+                                                                &slots[k]);
+                if (slots[k] == hook) continue;
+                const uintptr_t page = (uintptr_t)&slots[k] & ~(uintptr_t)(getpagesize() - 1);
+                if (mprotect((void *)page, (size_t)getpagesize(), PROT_READ | PROT_WRITE) &&
+                    vm_protect(mach_task_self(), page, (vm_size_t)getpagesize(), false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) {
+                    os_log_error(OS_LOG_DEFAULT, "ShengAudio: va rebind %{public}s failed", name);
+                    continue;
+                }
+                slots[k] = hook;
+                (void)mprotect((void *)page, (size_t)getpagesize(), PROT_READ);
+                os_log_error(OS_LOG_DEFAULT, "ShengAudio: va %{public}s rebound", name);
+            }
+        }
+    }
+}
+static void imageAddedMG(const struct mach_header *h, intptr_t slide) {
+    Dl_info info;
+    if (h->magic != MH_MAGIC_64 || !dladdr(h, &info) || !info.dli_fname || !strstr(info.dli_fname, "VirtualAudio.plugin/")) return;
+    gVaBase = (uintptr_t)h;
+    rebindMG((const struct mach_header_64 *)h, slide);
+}
+__attribute__((constructor)) static void watchAudioServerMG(void) {_dyld_register_func_for_add_image(imageAddedMG);}
 #endif
 
 // ---- IO ----------------------------------------------------------------------------------------------------------------------------
@@ -663,7 +911,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         uint64_t t = (uint64_t)info->mOutputTime.mSampleTime;
         const Float32 g = gain();
         Float32 peak = 0;
-        for (UInt32 i = 0; i < 2 * frames; ++i) {const Float32 v = fabsf(src[i]); if (v > peak) peak = v;}
+        for (UInt32 i = 0; i < kOutCh * frames; ++i) {const Float32 v = fabsf(src[i]); if (v > peak) peak = v;}
         const UInt32 p = (UInt32)(fminf(peak, 1.0f) * 32767.0f);
         if (p > diag->mix_peak) diag->mix_peak = p;
         // The audio server runs more than one IO context on the device (i539: 65291 writes of 1024 frames in a 600 s run, 2.3 times the
@@ -684,8 +932,11 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         }
         for (UInt32 i = 0; i < frames; ++i, ++t) {
             int16_t *dst = gOut + 2 * (t % SHENG_AUDIO_RING_FRAMES);
-            dst[0] = toS16(dst[0] / 32767.0f + src[2 * i] * g);
-            dst[1] = toS16(dst[1] / 32767.0f + src[2 * i + 1] * g);
+            const Float32 *f = src + (size_t)kOutCh * i;
+            Float32 l = 0, r = 0;
+            for (UInt32 c = 0; c < kOutCh; c += 2) {l += f[c]; r += f[c + 1];}
+            dst[0] = toS16(dst[0] / 32767.0f + l * g);
+            dst[1] = toS16(dst[1] / 32767.0f + r * g);
         }
         if (t > gControl->out_written) gControl->out_written = t;
         gControl->out_written_host = host;
@@ -724,7 +975,21 @@ static HRESULT QueryInterface(void *self, REFIID uuid, LPVOID *out) {
     return r;
 }
 
+
+// fuxi probe (2026-11-13): the kernel IOKit probe (unixnu-iokit-probe=1) logs every matching lookup with the caller's name; a lookup of a
+// class that does not exist is this plug-in's only channel to the boot log. "ShengHAL:loaded" from the image constructor (the audio
+// server dlopened the bundle), "ShengHAL:create" from the factory (the plug-in manager instantiated it).
+#include <stdio.h>
+static void fuxiHalBeacon(const char *what) {
+    char name[64];
+    snprintf(name, sizeof name, "ShengHAL:%s:%s", what, getprogname());
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(name));
+    if (s) IOObjectRelease(s);
+}
+__attribute__((constructor)) static void fuxiHalLoaded(void) {fuxiHalBeacon("loaded");}
+
 __attribute__((visibility("default"))) void *ShengAudio_Create(CFAllocatorRef allocator, CFUUIDRef type) {
+    fuxiHalBeacon("create");
     (void)allocator;
     if (!CFEqual(type, kAudioServerPlugInTypeUUID)) return NULL;
     if (!gHostTicksPerFrame) {
