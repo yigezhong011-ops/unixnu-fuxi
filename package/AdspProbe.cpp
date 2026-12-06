@@ -360,13 +360,25 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
         if (!s.load) continue;
         if (qcom_mdt_place(&image.mdt, i, base, size, &at)) {rc = -7; break;}
         uint8_t *to = const_cast<uint8_t *>(region.va) + at;
+        if (i == 2) printf("fuxi adsp load: seg 3 start off=%#llx fsz=%llu msz=%llu at=%#llx\n",
+                           (unsigned long long)s.file_offset, (unsigned long long)s.file_size,
+                           (unsigned long long)s.memory_size, (unsigned long long)at);
         for (uint64_t done = 0; !rc && done < s.file_size;) {
             const size_t n = s.file_size - done < kChunk ? (size_t)(s.file_size - done) : kChunk;
             if (!loggedFirst) printf("fuxi adsp load: first read seg=%u off=%#llx n=%zu at=%#llx\n", i, (unsigned long long)(s.file_offset + done), n, (unsigned long long)at);
             if (sheng_fw_read(image.file, s.file_offset + done, bounce, n)) {rc = -5; break;}
-            if (!loggedFirst) printf("fuxi adsp load: first read OK, memcpy\n");
-            memcpy(to + done, bounce, n);
-            if (!loggedFirst) { printf("fuxi adsp load: first memcpy OK\n"); loggedFirst = true; }
+            if (!loggedFirst) printf("fuxi adsp load: first read OK, wc-copy\n");
+            volatile uint8_t *dst8 = to + done;
+            const uint8_t *src8 = bounce;
+            size_t rem = n;
+            while (rem && (((uintptr_t)dst8 & 7u) || ((uintptr_t)src8 & 7u))) { *dst8++ = *src8++; --rem; }
+            volatile uint64_t *dst64 = reinterpret_cast<volatile uint64_t *>(dst8);
+            const uint64_t *src64 = reinterpret_cast<const uint64_t *>(src8);
+            while (rem >= 8) { *dst64++ = *src64++; rem -= 8; }
+            dst8 = reinterpret_cast<volatile uint8_t *>(dst64);
+            src8 = reinterpret_cast<const uint8_t *>(src64);
+            while (rem--) *dst8++ = *src8++;
+            if (!loggedFirst) { printf("fuxi adsp load: first wc-copy OK\n"); loggedFirst = true; }
             done += n;
         }
         if (!rc && s.memory_size > s.file_size) {

@@ -33,10 +33,18 @@ int partitionRead(void *context, uint64_t offset, void *to, size_t length) {
         const uint64_t lba = offset / 4096;
         const size_t within = size_t(offset % 4096);
         if (!within && length >= 4096) {
-            const uint32_t n = length / 4096 > 64 ? 64 : uint32_t(length / 4096);
-            if (!native_ufs_part_read(p->lun, p->first + lba, n, out)) return EIO;
-            out += size_t(n) * 4096; offset += uint64_t(n) * 4096; length -= size_t(n) * 4096;
-            continue;
+            // Stay within a single 16 KiB physical page (<= 4 blocks) so native_ufs_part_read
+            // never crosses non-contiguous IOMallocData page boundaries.
+            const size_t pageRem = 16384u - ((uintptr_t)out & 16383u);
+            const uint32_t maxPageBlocks = uint32_t(pageRem / 4096u);
+            if (maxPageBlocks > 0) {
+                uint32_t n = uint32_t(length / 4096u);
+                if (n > maxPageBlocks) n = maxPageBlocks;
+                if (n > 4u) n = 4u;
+                if (!native_ufs_part_read(p->lun, p->first + lba, n, out)) return EIO;
+                out += size_t(n) * 4096u; offset += uint64_t(n) * 4096u; length -= size_t(n) * 4096u;
+                continue;
+            }
         }
         if (p->cached != lba) {
             p->cached = UINT64_MAX;
