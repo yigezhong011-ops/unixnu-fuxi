@@ -366,7 +366,7 @@ def main():
     for src_name in (
         'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c', 'QcomSmem.c', 'QcomSmp2p.c',
         'QcomQrtr.c', 'ShengQrtr.c', 'FatVolume.c',
-        'ShengGpr.c', 'ShengAudioReach.c', 'FuxiCs35l41.c', 'FuxiAudioRt.c',
+        'GeniI2c.c', 'ShengGpr.c', 'ShengAudioReach.c', 'FuxiCs35l41.c', 'FuxiAudioRt.c',
         'ShengBattmgr.c', 'ShengChargeAuth.c', 'FuxiUcsiStubs.c',
     ):
         dst = OUT / (Path(src_name).stem + '.s3.o')
