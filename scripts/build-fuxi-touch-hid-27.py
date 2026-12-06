@@ -373,31 +373,34 @@ def main():
         compile_from_record(c_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=False)
         s3_objs.append(dst)
 
-    qbt_dir = (ROOT.parent / 'QcaBluetooth').resolve()
-    if (qbt_dir / 'include/qbt.h').is_file():
-        run([sys.executable, str(qbt_dir / 'tools/prepare-linux.py')])
-        soc_dir = TREE / 'kits/Sm8550Platform'
-        bt_inc = [*touch_inc, '-I' + str(qbt_dir / 'include'), '-I' + str(qbt_dir / 'src'),
-                  '-I' + str(qbt_dir / 'shim'), '-I' + str(qbt_dir / 'out/linux'),
-                  '-I' + str(soc_dir), '-I' + str(TREE / 'kits/ArmSmmu4K'), '-Wno-error', '-w']
-        for src_p in (
-            qbt_dir / 'src/qbt_core.c',
-            qbt_dir / 'src/qbt_linux.c',
-            qbt_dir / 'src/qbt_geni.c',
-            qbt_dir / 'src/qbt_transport.c',
-            qbt_dir / 'out/linux/btqca.c',
-            soc_dir / 'Sm8550GeniUart.c',
-            soc_dir / 'Sm8550Gcc.c',
-            soc_dir / 'Sm8550QupDma.c',
-            pkg / 'BluetoothFirmware.c',
-        ):
-            dst = OUT / (src_p.stem + '.bt.o')
-            compile_from_record(c_rec, src_p, dst, extra=bt_inc, is_cpp=False)
-            s3_objs.append(dst)
-        dst_bt = OUT / 'FuxiBluetooth.bt.o'
-        compile_from_record(cxx_rec, pkg / 'FuxiBluetooth.cpp', dst_bt, extra=bt_inc, is_cpp=True)
-        s3_objs.append(dst_bt)
-        print(f'Built QcaBluetooth + FuxiBluetooth.cpp ({qbt_dir})')
+    qbt_dir = (DEVICE.parent / 'QcaBluetooth').resolve()
+    require((qbt_dir / 'include/qbt.h').is_file(), f'missing {qbt_dir}/include/qbt.h (QcaBluetooth)')
+    run([sys.executable, str(qbt_dir / 'tools/prepare-linux.py')])
+    soc_dir = ROOT / 'kits/Sm8550Platform'
+    bt_inc = [*touch_inc, '-I' + str(qbt_dir / 'include'), '-I' + str(qbt_dir / 'src'),
+              '-I' + str(qbt_dir / 'shim'), '-I' + str(qbt_dir / 'out/linux'),
+              '-I' + str(soc_dir), '-I' + str(ROOT / 'kits/ArmSmmu4K'), '-Wno-error', '-w']
+    for src_p in (
+        qbt_dir / 'src/qbt_core.c',
+        qbt_dir / 'src/qbt_linux.c',
+        qbt_dir / 'src/qbt_geni.c',
+        qbt_dir / 'src/qbt_transport.c',
+        qbt_dir / 'out/linux/btqca.c',
+        soc_dir / 'Sm8550GeniUart.c',
+        soc_dir / 'Sm8550Gcc.c',
+        soc_dir / 'Sm8550QupDma.c',
+    ):
+        dst = OUT / (src_p.stem + '.bt.o')
+        compile_from_record(c_rec, src_p, dst, extra=bt_inc, is_cpp=False)
+        s3_objs.append(dst)
+    bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
+    dst_btfw = OUT / 'BluetoothFirmware.bt.o'
+    compile_from_record(bsd_rec, pkg / 'BluetoothFirmware.c', dst_btfw, extra=bt_inc, is_cpp=False)
+    s3_objs.append(dst_btfw)
+    dst_bt = OUT / 'FuxiBluetooth.bt.o'
+    compile_from_record(cxx_rec, pkg / 'FuxiBluetooth.cpp', dst_bt, extra=bt_inc, is_cpp=True)
+    s3_objs.append(dst_bt)
+    print(f'Built QcaBluetooth + FuxiBluetooth.cpp ({qbt_dir})')
 
     archive = OUT / 'libFuxiTouchHid.a'
     archive.unlink(missing_ok=True)
