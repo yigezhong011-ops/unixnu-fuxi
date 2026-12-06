@@ -638,27 +638,61 @@ static void notePath(const char *tag, const char *path) {
     out[2 + keep] = 0;
 }
 static FILE *(*gRealFopen)(const char *, const char *);
-static FILE *hookFopen(const char *path, const char *mode) {
-    // fuxi: AID8006's VAD graph configurations come from this bundle's copy, which has no speaker_* entry: their closed-loop HAL speaker
-    // protection ('clhs') needs the speaker's factory Thiele-Small data, missing here ("FDR doesn't have Speaker Thiele-Small data"), and
-    // VirtualAudio then dereferenced a null DSP graph (0x358478) and crashed the audio server in a loop. Without them it takes its own
-    // fallback, "Speaker Protection DSP missing for speaker route. Output will be manually attenuated by -20dB".
-    if (path && gRealFopen && strstr(path, "/VAD/graph_configurations.plist")) {
-        Dl_info info;
-        if (dladdr((const void *)hookFopen, &info) && info.dli_fname) {
-            char own[1024];
-            const char *slash = strrchr(info.dli_fname, '/');
-            const size_t dir = slash ? (size_t)(slash - info.dli_fname) : 0;
-            if (dir && dir + 32 < sizeof own) {
-                memcpy(own, info.dli_fname, dir);
-                strcpy(own + dir, "/graph_configurations.plist");
-                FILE *const g = gRealFopen(own, mode);
-                if (g) return g;
-                notePath("G ", own);
+static FILE *stripSpeakerGraphs(FILE *orig) {
+    if (!orig) return NULL;
+    if (fseek(orig, 0, SEEK_END) != 0) { fseek(orig, 0, SEEK_SET); return orig; }
+    long sz = ftell(orig);
+    if (sz <= 0 || sz > 4 * 1024 * 1024 || fseek(orig, 0, SEEK_SET) != 0) { fseek(orig, 0, SEEK_SET); return orig; }
+    uint8_t *raw = (uint8_t *)malloc((size_t)sz);
+    if (!raw) return orig;
+    size_t got = fread(raw, 1, (size_t)sz, orig);
+    if (got != (size_t)sz) { free(raw); fseek(orig, 0, SEEK_SET); return orig; }
+    CFDataRef data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, raw, (CFIndex)got, kCFAllocatorNull);
+    CFPropertyListRef plist = data ? CFPropertyListCreateWithData(kCFAllocatorDefault, data, kCFPropertyListMutableContainers, NULL, NULL) : NULL;
+    if (data) CFRelease(data);
+    free(raw);
+    if (!plist || CFGetTypeID(plist) != CFDictionaryGetTypeID()) {
+        if (plist) CFRelease(plist);
+        fseek(orig, 0, SEEK_SET);
+        return orig;
+    }
+    CFMutableDictionaryRef dict = (CFMutableDictionaryRef)plist;
+    CFIndex count = CFDictionaryGetCount(dict);
+    if (count > 0) {
+        const void **keys = (const void **)malloc((size_t)count * sizeof(void *));
+        if (keys) {
+            CFDictionaryGetKeysAndValues(dict, keys, NULL);
+            for (CFIndex i = 0; i < count; ++i) {
+                if (keys[i] && CFGetTypeID(keys[i]) == CFStringGetTypeID()) {
+                    char kbuf[64];
+                    if (CFStringGetCString((CFStringRef)keys[i], kbuf, sizeof kbuf, kCFStringEncodingUTF8) &&
+                        strncmp(kbuf, "speaker_", 8) == 0) {
+                        CFDictionaryRemoveValue(dict, keys[i]);
+                    }
+                }
             }
+            free(keys);
         }
     }
+    CFDataRef outData = CFPropertyListCreateData(kCFAllocatorDefault, dict, kCFPropertyListXMLFormat_v1_0, 0, NULL);
+    CFRelease(dict);
+    if (!outData) { fseek(orig, 0, SEEK_SET); return orig; }
+    CFIndex outLen = CFDataGetLength(outData);
+    void *mem = outLen > 0 ? malloc((size_t)outLen) : NULL;
+    if (!mem) { CFRelease(outData); fseek(orig, 0, SEEK_SET); return orig; }
+    memcpy(mem, CFDataGetBytePtr(outData), (size_t)outLen);
+    CFRelease(outData);
+    FILE *mf = fmemopen(mem, (size_t)outLen, "rb");
+    if (!mf) { free(mem); fseek(orig, 0, SEEK_SET); return orig; }
+    fclose(orig);
+    notePath("G ", "stripped speaker_* from graph_configurations.plist");
+    return mf;
+}
+static FILE *hookFopen(const char *path, const char *mode) {
     FILE *const f = gRealFopen ? gRealFopen(path, mode) : NULL;
+    if (f && path && strstr(path, "/VAD/graph_configurations.plist")) {
+        return stripSpeakerGraphs(f);
+    }
     if (!f && path) notePath("F ", path);
     return f;
 }
@@ -675,6 +709,7 @@ static io_registry_entry_t hookIorPath(mach_port_t port, const char *path) {
 // the kernel's IOKit probe always logs (the "Sheng" keyword). At most 80 lines, each format once per distinct first argument.
 static void (*gRealOsLog)(void *, void *, uint8_t, const char *, uint8_t *, uint32_t);
 static void vaBeacon(const char *text) {
+    notePath("V ", text);
     char name[200];
     snprintf(name, sizeof name, "ShengVA:%s", text);
     io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(name));
