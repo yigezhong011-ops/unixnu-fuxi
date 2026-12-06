@@ -1057,13 +1057,13 @@ def main():
                     packed_b = zlib.compress(raw_b, 6)
                     st_mode = fp.stat().st_mode & 0o777
                     mode_b = 0o755 if (st_mode & 0o111) else 0o644
-                    name_b = rel.encode('utf-8') + b' '
+                    name_b = rel.encode('utf-8') + b'\x00'
                     rec = bytearray()
                     rec.extend(struct.pack('<IIQQ', len(name_b), mode_b, len(raw_b), len(packed_b)))
                     rec.extend(name_b)
-                    rec.extend(b' ' * ((-len(name_b)) & 7))
+                    rec.extend(b'\x00' * ((-len(name_b)) & 7))
                     rec.extend(packed_b)
-                    rec.extend(b' ' * ((-len(packed_b)) & 7))
+                    rec.extend(b'\x00' * ((-len(packed_b)) & 7))
                     cur.extend(rec)
                     bt_added += 1
             for prefix, rel_dir in bt_report.get('directories', {}).items():
