@@ -246,8 +246,14 @@ int rpmhSend(Session &s, const QcomRscLayout &layout, const uint32_t *addresses,
     const unsigned n = qcom_rpmh_active_request(&layout, s.tcs, addresses, values, count, writes, 24);
     if (!n) return -22;
     for (unsigned k = 0; k < n; ++k) wr32(s.rsc.va, kTcsOffset + writes[k].offset, writes[k].value);
-    for (i = 0; i < 1000 && !(rd32(s.rsc.va, kTcsOffset + layout.irq_status) & (1u << s.tcs)); ++i) IODelay(10);
-    if (i == 1000) s.rpmhWait = -1;
+    // AdspProbe attaches rscIrq on Apps RSC DRV2 and clears irq_status as soon as TCS completes;
+    // accept either irq_status bit or TCS returning to idle (status & 1) after settle.
+    for (i = 0; i < 200; ++i) {
+        if ((rd32(s.rsc.va, kTcsOffset + layout.irq_status) & (1u << s.tcs)) ||
+            (i >= 20 && (rd32(s.rsc.va, kTcsOffset + base + layout.status) & 1u))) break;
+        IODelay(10);
+    }
+    if (i == 200) { IOSleep(2); s.rpmhWait = -1; }
     else if (s.rpmhWait >= 0 && s.rpmhWait < static_cast<int>(i)) s.rpmhWait = static_cast<int>(i);
     const unsigned m = qcom_rpmh_finish(&layout, s.tcs, writes, 24);
     for (unsigned k = 0; k < m; ++k) wr32(s.rsc.va, kTcsOffset + writes[k].offset, writes[k].value);
