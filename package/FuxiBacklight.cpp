@@ -49,7 +49,7 @@ constexpr uint32_t kIntStatusBits = 0x55115501u;
 // Xiaomi 13 Samsung E6 OLED (m3-38-0c-0a) DCS 0x51 is 12-bit linear DBV: 0x002 is minimum lit, 0x7ff normal max, 0xfff HBM peak.
 // Cap normal slider at 0xbff (3071) with a perceptual cubic (t^3) curve so low slider adjustments are fine-grained without a steep
 // jump near the bottom while max remains bright.
-constexpr uint32_t kMinLevel = 2, kMaxLevel = 0xbff, kStepMs = 16;
+constexpr uint32_t kMinLevel = 2, kMaxLevel = 0xbff, kStepMs = 8;
 // The range CoreBrightness works in (sheng's values: the panel's luminance is not measured, these set the slider's scale).
 constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
 
@@ -145,11 +145,11 @@ int dsiSendRetry(uint32_t w0, uint32_t w1, unsigned count) {
     return rc;
 }
 
-void applyPanelHz(bool measure) {
+int applyPanelHz(bool measure) {
     unsigned targetHz = 120;
     PE_parse_boot_argn("fuxi-panel-hz", &targetHz, sizeof(targetHz));
-    if (targetHz != 60 && targetHz != 90 && targetHz != 120) return;
-    if (!gDsi || !__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return;
+    if (targetHz != 60 && targetHz != 90 && targetHz != 120) return 0;
+    if (!gDsi || !__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return -1;
 
     IOMemoryMap *mdpMap = nullptr;
     volatile uint32_t *mdp = nullptr;
@@ -206,6 +206,7 @@ void applyPanelHz(bool measure) {
         printf("[fuxi-dpu-hz] wake target=%u step=%u rc=%d\n", targetHz, step, rc);
     }
     if (mdpMap) mdpMap->release();
+    return rc;
 }
 }  // namespace
 
@@ -214,6 +215,8 @@ class FuxiBacklight : public IOService {
     IOWorkLoop *loop = nullptr;
     IOTimerEventSource *fade = nullptr, *request = nullptr, *retry = nullptr, *hzTimer = nullptr;
     bool hzMeasured = false;
+    unsigned hzRetries = 0;
+    bool hzReinforce = false;
     unsigned retries = 0;
     uint32_t level = 0, from = 0, to = 0;
     uint64_t start = 0, period = 0;
@@ -313,8 +316,18 @@ public:
     static void hzFired(OSObject *owner, IOTimerEventSource *) {
         FuxiBacklight *self = static_cast<FuxiBacklight *>(owner);
         const bool measure = !self->hzMeasured;
-        self->hzMeasured = true;
-        applyPanelHz(measure);
+        const int rc = applyPanelHz(measure);
+        if (rc == 0) {
+            self->hzMeasured = true;
+            self->hzRetries = 0;
+            if (self->hzReinforce) {
+                self->hzReinforce = false;
+                self->hzTimer->setTimeoutMS(500);
+            }
+        } else if (self->hzRetries < 5) {
+            self->hzRetries++;
+            self->hzTimer->setTimeoutMS(250);
+        }
     }
     bool startBacklight() {
         loop = IOWorkLoop::workLoop();
@@ -360,7 +373,7 @@ public:
             __atomic_store_n(&gReqScheduled, true, __ATOMIC_RELEASE);
             request->setTimeoutUS(1);
             if (!wasOn) printf("[fuxi-backlight] display power ON: restoring level 0x%x\n", restore);
-            if (!wasOn && hzTimer) hzTimer->setTimeoutMS(150);
+            if (!wasOn && hzTimer) { hzRetries = 0; hzReinforce = true; hzTimer->setTimeoutMS(150); }
         } else {
             __atomic_store_n(&gForceSend, true, __ATOMIC_RELEASE);
             __atomic_store_n(&gRequest, 1ull << 63, __ATOMIC_RELEASE);

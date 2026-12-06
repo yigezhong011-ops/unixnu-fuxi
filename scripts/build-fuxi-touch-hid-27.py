@@ -373,6 +373,42 @@ def main():
         compile_from_record(c_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=False)
         s3_objs.append(dst)
 
+    iris_dir = (ROOT / 'drivers/QcomIris').resolve()
+    if (iris_dir / 'include/QcomIrisDevice.h').is_file() and (iris_dir / 'kernel/VtParavirt.cpp').is_file():
+        iris_out = OUT / 'qcom-iris'
+        iris_out.mkdir(parents=True, exist_ok=True)
+        iris_c_out = subprocess.check_output([
+            sys.executable, str(ROOT / 'scripts/build-qcom-iris.py'),
+            str(iris_dir), str(iris_out / 'c'), '--tree', str(TREE),
+        ], text=True)
+        for line in iris_c_out.splitlines():
+            if line.startswith('OBJ '):
+                s3_objs.append(Path(line.split(' ', 1)[1].strip()))
+        soc_dir = TREE / 'kits/Sm8550Platform'
+        iris_inc = [*touch_inc, '-I' + str(iris_dir / 'include'), '-I' + str(iris_dir / 'kernel'),
+                    '-I' + str(iris_dir / 'shim'), '-I' + str(iris_dir / 'deps/linux/drivers/media/platform/qcom/iris'),
+                    '-I' + str(soc_dir), '-I' + str(TREE / 'kits/ArmSmmu4K'), '-Os', '-Wno-error', '-w']
+        for stem in ('Sm8550VideoCc', 'Sm8550AppsSmmu'):
+            dst = iris_out / (stem + '.o')
+            compile_from_record(c_rec, soc_dir / (stem + '.c'), dst, extra=iris_inc, is_cpp=False)
+            s3_objs.append(dst)
+        for src_p in (
+            pkg / 'VideoProbe.cpp',
+            pkg / 'VideoToolboxProbe.cpp',
+            iris_dir / 'kernel/IrisMedia.cpp',
+            iris_dir / 'kernel/VtHost.cpp',
+            iris_dir / 'kernel/VtParavirt.cpp',
+        ):
+            dst = iris_out / (src_p.stem + '.o')
+            compile_from_record(cxx_rec, src_p, dst, extra=iris_inc, is_cpp=True)
+            if src_p.name == 'VtParavirt.cpp':
+                late_dst = iris_out / 'VtParavirt.late.o'
+                run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+                     '--globalize-symbol=__GLOBAL__sub_I_VtParavirt.cpp', dst, late_dst])
+                dst = late_dst
+            s3_objs.append(dst)
+        print('Built QcomIris hardware video decoder + VideoToolbox host')
+
     archive = OUT / 'libFuxiTouchHid.a'
     archive.unlink(missing_ok=True)
     objects = [
