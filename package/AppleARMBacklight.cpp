@@ -25,6 +25,8 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 #include "GeniI2c.h"
 
@@ -47,6 +49,7 @@ constexpr uint32_t kGccVote = 0x52008;
 constexpr uint32_t kVoteBits = (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 23) | (1u << 7) | (1u << 8) | (1u << 12);
 constexpr uint32_t kHalt[] = {0x23294, 0x23284, 0x2327c, 0x23280, 0x1813c, 0x23140, 0x23144, 0x1703c};
 constexpr uint8_t kAddress = 0x11, kBrtLsb = 0x04, kBrtMsb = 0x05;
+constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
 constexpr uint32_t kMaxLevel = 2047, kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240;
 
 // fuxi-backlight=dsi: the fuxi panel ("xiaomi m3 38 0c 0a sec cmd mode dsc dsi panel" on mdss_dsi_ctrl0) takes its brightness as
@@ -170,9 +173,15 @@ class ShengBacklight : public IOService {
             if (e.written == (int32_t)target) return;
             const uint32_t level = target > kMaxLevel ? kMaxLevel : target < kDsiMinLevel ? kDsiMinLevel : target;
             const uint32_t ctrlNow = rd(gDsi.va, kDsiCtrl), statNow = rd(gDsi.va, kDsiStatus);
-            const int rc = dsiBrightness(level);
+            int rc = 0;
+            unsigned tries = 0;
+            for (; tries < 8; ++tries) {
+                rc = dsiBrightness(level);
+                if (rc != 2 && rc != 3) break;
+                IODelay(1000);
+            }
             e.written = (int32_t)target;   // a failed write is retried with the next level asked for
-            printf("BLD: dsi write level %u rc %d ctrl %08x stat %08x ok %d fail %d halt %d\n",level,rc,ctrlNow,statNow,(int)native_backlight_stats[15],(int)native_backlight_stats[5],(int)gDsiHalt);
+            printf("BLD: dsi write level %u rc %d tries %u ctrl %08x stat %08x ok %d fail %d halt %d\n",level,rc,tries,ctrlNow,statNow,(int)native_backlight_stats[15],(int)native_backlight_stats[5],(int)gDsiHalt);
             if (rc) {
                 bump(5);
                 native_backlight_stats[9] = rc;
@@ -334,14 +343,51 @@ class ShengBacklight : public IOService {
         return kIOReturnSuccess;
     }
     void publish(uint32_t value) {
-        OSDictionary *brightness = OSDictionary::withCapacity(3), *parameters = OSDictionary::withCapacity(1);
+        OSDictionary *brightness = OSDictionary::withCapacity(3), *milliNits = OSDictionary::withCapacity(3), *parameters = OSDictionary::withCapacity(2);
         OSNumber *min = OSNumber::withNumber(0ULL, 32), *max = OSNumber::withNumber(kMaxLevel, 32), *current = OSNumber::withNumber(value, 32);
-        if (brightness && parameters && min && max && current) {
+        OSNumber *minMilli = OSNumber::withNumber(kMinNits * 1000ULL, 32), *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
+        OSNumber *currentMilli = OSNumber::withNumber((uint64_t)value * kMaxNits * 1000 / kMaxLevel, 32);
+        if (brightness && milliNits && parameters && min && max && current && minMilli && maxMilli && currentMilli) {
             brightness->setObject("min", min); brightness->setObject("max", max); brightness->setObject("value", current);
+            milliNits->setObject("min", minMilli); milliNits->setObject("max", maxMilli); milliNits->setObject("value", currentMilli);
             parameters->setObject("brightness", brightness);
+            parameters->setObject("BrightnessMilliNits", milliNits);
             setProperty("IODisplayParameters", parameters);
         }
-        OSSafeReleaseNULL(min); OSSafeReleaseNULL(max); OSSafeReleaseNULL(current); OSSafeReleaseNULL(brightness); OSSafeReleaseNULL(parameters);
+        OSSafeReleaseNULL(min); OSSafeReleaseNULL(max); OSSafeReleaseNULL(current); OSSafeReleaseNULL(minMilli); OSSafeReleaseNULL(maxMilli);
+        OSSafeReleaseNULL(currentMilli); OSSafeReleaseNULL(brightness); OSSafeReleaseNULL(milliNits); OSSafeReleaseNULL(parameters);
+    }
+    void publishCalibration() {
+        const int32_t table[] = {(int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16)};
+        if (OSData *marketing = OSData::withBytes(table, sizeof table)) {
+            setProperty("backlight-marketing-table", marketing);
+            marketing->release();
+        }
+        if (OSData *value = OSData::withBytes(&table[2], sizeof table[2])) {
+            setProperty("LmaxProduct", value);
+            value->release();
+        }
+        const struct {const char *key; uint32_t nits;} products[] = {{"LminProduct", kMinNits}, {"LmidProduct", kMidNits}};
+        for (const auto &product : products) {
+            if (OSNumber *value = OSNumber::withNumber(product.nits, 32)) {
+                setProperty(product.key, value);
+                value->release();
+            }
+        }
+        OSDictionary *calibration = OSDictionary::withCapacity(6);
+        if (!calibration) return;
+        const struct {const char *key; uint32_t nits;} fields[] = {
+            {"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
+            {"lMinPanel",   kMinNits}, {"lMidPanel",   kMidNits}, {"lMaxPanel",   kMaxNits},
+        };
+        for (const auto &field : fields) {
+            if (OSNumber *number = OSNumber::withNumber((uint64_t)field.nits << 16, 32)) {
+                calibration->setObject(field.key, number);
+                number->release();
+            }
+        }
+        setProperty("backlight-calibration-parameters", calibration);
+        calibration->release();
     }
     // The service presents itself as AppleARMBacklight (AppleARMPlatform's class, loaded but without a device on this board): its
     // vtable is copied and getMetaClass (slot 7) answers that metaclass. IOObjectConformsTo and the sandbox both go through it: the
@@ -376,11 +422,22 @@ class ShengBacklight : public IOService {
         // backboardd's sandbox profile refuses FadePeriod on this service (int-276), and CoreBrightness sends it with every brightness:
         // the grant (patches/xnu/zzwb-native-sandbox-grant-set-properties.patch) lets backboardd alone set its properties, which
         // setProperties checks itself.
-        if (control == 1 && impersonate()) {setProperty("NativeSandboxGrantProcess", "backboardd"); setProperty("backlight-control", true);}
+        if (control == 1 && impersonate()) {
+            setProperty("NativeSandboxGrantProcess", "*");
+            setProperty("backlight-control", true);
+            const uint8_t force = 1;
+            if (OSData *data = OSData::withBytes(&force, sizeof force)) {
+                setProperty("force-brightness-control", data);
+                data->release();
+            }
+        }
         const bool impersonated = control == 1 && gAppleClass;
+        publishCalibration();
         publish(level);
+        setProperty("displayOnContinuousTimestamp", (unsigned long long)mach_continuous_time(), 64);
         registerService();
         native_backlight_stats[0] = impersonated ? 4 : 3;
+        printf("BLD: publishFirst control=%u impersonated=%d gAppleClass=%p\n", control, impersonated ? 1 : 0, (const void *)gAppleClass);
         // begin() kicked before published was set, so kick() returned early and the boot level never reached the panel.
         // This is the first real DSI write; target is kMaxLevel/2 and engine[0].written is still -1 here.
         kick(0);
@@ -424,16 +481,65 @@ public:
         loop->runAction(&ShengBacklight::begin, this);
         return true;
     }
+    static uint32_t levelForNits(int32_t fixed) {
+        if (fixed <= 0) return 0;
+        const uint64_t scale = (uint64_t)kMaxNits << 16;
+        const uint64_t scaled = ((uint64_t)fixed * kMaxLevel + scale / 2) / scale;
+        return scaled < 1 ? 1 : scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled;
+    }
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
-        OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"));
-        if (!brightness) return kIOReturnSuccess;
-        OSNumber *fadePeriod = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
-        const int32_t requested = (int32_t)brightness->unsigned32BitValue();
-        const uint32_t goal = requested < 0 ? 0 : (uint32_t)requested > kMaxLevel ? kMaxLevel : (uint32_t)requested;
-        uint64_t milliseconds = fadePeriod ? ((uint64_t)fadePeriod->unsigned32BitValue() * 1000) >> 16 : 0;
-        if (milliseconds > 5000) milliseconds = 5000;
+        uint32_t goal = level;
+        uint64_t milliseconds = 0;
+        const char *src = nullptr;
+        if (OSNumber *pwr = OSDynamicCast(OSNumber, dictionary->getObject("fuxi-display-power"))) {
+            const bool on = pwr->unsigned32BitValue() != 0;
+            goal = on ? (level > 0 ? level : (kMaxLevel * 3 / 4)) : 0;
+            if (on) setProperty("displayOnContinuousTimestamp", (unsigned long long)mach_continuous_time(), 64);
+            src = on ? "fuxi-power-on" : "fuxi-power-off";
+        } else if (OSNumber *fslider = OSDynamicCast(OSNumber, dictionary->getObject("fuxi-slider"))) {
+            uint64_t t = fslider->unsigned32BitValue();
+            if (t > 65535) t = 65535;
+            uint64_t scaled = 1 + (t * (kMaxLevel - 1) + 32767) / 65535;
+            goal = scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled;
+            src = "fuxi-slider";
+        } else if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
+            goal = levelForNits((int32_t)nits->unsigned32BitValue());
+            src = "brightness-nits";
+        } else if (OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"))) {
+            OSNumber *fadePeriod = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
+            const int32_t requested = (int32_t)brightness->unsigned32BitValue();
+            goal = requested < 0 ? 0 : (uint32_t)requested > kMaxLevel ? kMaxLevel : (uint32_t)requested;
+            milliseconds = fadePeriod ? ((uint64_t)fadePeriod->unsigned32BitValue() * 1000) >> 16 : 0;
+            if (milliseconds > 5000) milliseconds = 5000;
+            src = "brightness";
+        } else if (OSDictionary *db = OSDynamicCast(OSDictionary, dictionary->getObject("DisplayBrightness"))) {
+            if (OSNumber *np = OSDynamicCast(OSNumber, db->getObject("NitsPhysical"))) {
+                goal = levelForNits((int32_t)np->unsigned32BitValue());
+                src = "NitsPhysical";
+            } else if (OSNumber *slider = OSDynamicCast(OSNumber, db->getObject("DisplayBrightnessSliderPosition"))) {
+                uint64_t raw = slider->unsigned64BitValue();
+                uint64_t frac = raw <= 65536 ? raw : (raw >> 16);
+                if (frac > 65536) frac = 65536;
+                goal = (uint32_t)(frac * kMaxLevel / 65536);
+                src = "Slider";
+            }
+        }
+        if (!src) {
+            static unsigned unseenLog = 0;
+            if (unseenLog < 8) {
+                ++unseenLog;
+                if (OSCollectionIterator *it = OSCollectionIterator::withCollection(dictionary)) {
+                    while (const OSSymbol *k = OSDynamicCast(OSSymbol, it->getNextObject()))
+                        printf("BLD: unseen setProperties key=%s\n", k->getCStringNoCopy());
+                    it->release();
+                }
+            }
+            return kIOReturnSuccess;
+        }
+        static unsigned reqLog = 0;
+        if (reqLog < 16) printf("BLD: req #%u via %s goal=%u fade=%llu\n", ++reqLog, src, goal, (unsigned long long)milliseconds);
         bump(1);
         native_backlight_request[0] = (int32_t)goal;
         native_backlight_request[1] = (int32_t)milliseconds;
@@ -471,7 +577,7 @@ extern "C" void sheng_backlight_start(void) {
         native_backlight_stats[0] = 1;
         const bool usable[2] = {false, false};
         ShengBacklight *backlight = OSTypeAlloc(ShengBacklight);
-        if (!backlight || !backlight->init() || !backlight->attach(IOService::getPlatform()) || !backlight->startBacklight(usable)) {
+        if (!backlight || !backlight->init() || (backlight->setName("backlight"), !backlight->attach(IOService::getPlatform())) || !backlight->startBacklight(usable)) {
             if (backlight) backlight->release();
             fail(3, -19); return;
         }
