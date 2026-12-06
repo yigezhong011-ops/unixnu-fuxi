@@ -373,21 +373,21 @@ def main():
         compile_from_record(c_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=False)
         s3_objs.append(dst)
 
-    iris_dir = (ROOT / 'drivers/QcomIris').resolve()
+    iris_dir = (DEVICE / 'drivers/QcomIris').resolve()
     if (iris_dir / 'include/QcomIrisDevice.h').is_file() and (iris_dir / 'kernel/VtParavirt.cpp').is_file():
         iris_out = OUT / 'qcom-iris'
         iris_out.mkdir(parents=True, exist_ok=True)
         iris_c_out = subprocess.check_output([
-            sys.executable, str(ROOT / 'scripts/build-qcom-iris.py'),
-            str(iris_dir), str(iris_out / 'c'), '--tree', str(TREE),
+            sys.executable, str(DEVICE / 'scripts/build-qcom-iris.py'),
+            str(iris_dir), str(iris_out / 'c'), '--tree', str(ROOT),
         ], text=True)
         for line in iris_c_out.splitlines():
             if line.startswith('OBJ '):
                 s3_objs.append(Path(line.split(' ', 1)[1].strip()))
-        soc_dir = TREE / 'kits/Sm8550Platform'
+        soc_dir = ROOT / 'kits/Sm8550Platform'
         iris_inc = [*touch_inc, '-I' + str(iris_dir / 'include'), '-I' + str(iris_dir / 'kernel'),
                     '-I' + str(iris_dir / 'shim'), '-I' + str(iris_dir / 'deps/linux/drivers/media/platform/qcom/iris'),
-                    '-I' + str(soc_dir), '-I' + str(TREE / 'kits/ArmSmmu4K'), '-Os', '-Wno-error', '-w']
+                    '-I' + str(soc_dir), '-I' + str(ROOT / 'kits/ArmSmmu4K'), '-Os', '-Wno-error', '-w']
         for stem in ('Sm8550VideoCc', 'Sm8550AppsSmmu'):
             dst = iris_out / (stem + '.o')
             compile_from_record(c_rec, soc_dir / (stem + '.c'), dst, extra=iris_inc, is_cpp=False)
