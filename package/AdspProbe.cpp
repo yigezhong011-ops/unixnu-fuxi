@@ -75,7 +75,7 @@ void unmap(Window &w) {if (w.map) w.map->release(); w = {};}
 uint32_t rd(const Window &w, uint64_t at) {return *reinterpret_cast<volatile uint32_t *>(w.va + at);}
 void wr(const Window &w, uint64_t at, uint32_t value) {*reinterpret_cast<volatile uint32_t *>(w.va + at) = value; __asm__ volatile("dsb sy" ::: "memory");}
 void fail(int step, int error) {native_adsp_stats[1] = error; native_adsp_stats[0] = -step; printf("fuxi adsp FAIL: step=%d err=%d scm=%d/%d slave=%#x qmp=%#x text=\"%s\"\n", step, error, (int)native_adsp_stats[13], (int)native_adsp_stats[14], (unsigned)native_adsp_stats[3], (unsigned)native_adsp_stats[5], native_adsp_text);}
-void stage(int value) {native_adsp_stats[0] = value; printf("fuxi adsp step: stage=%d slave=%#x items=%#x qmp=%#x drv=%#x\n", value, (unsigned)native_adsp_stats[3], (unsigned)native_adsp_stats[4], (unsigned)native_adsp_stats[5], (unsigned)native_adsp_stats[6]);}
+void stage(int value) {const int prev = native_adsp_stats[0]; native_adsp_stats[0] = value; if (value != prev) printf("fuxi adsp step: stage=%d slave=%#x items=%#x qmp=%#x drv=%#x\n", value, (unsigned)native_adsp_stats[3], (unsigned)native_adsp_stats[4], (unsigned)native_adsp_stats[5], (unsigned)native_adsp_stats[6]);}
 void note(const char *prefix, const char *text) {
     size_t at = 0;
     for (; prefix[at] && at < sizeof native_adsp_text - 1; ++at) native_adsp_text[at] = prefix[at];

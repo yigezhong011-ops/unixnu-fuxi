@@ -508,15 +508,31 @@ static void touchThread(void *, wait_result_t) {
         for (;;) {
             native_touch_loop_step = 1;
             if (irqArmed) {
-                assert_wait_timeout((event_t)&gTouchIrqEvents, THREAD_UNINT, 100, kMillisecondScale);
+                const uint32_t waitMs = native_touch_contacts ? 16u : 100u;
+                assert_wait_timeout((event_t)&gTouchIrqEvents, THREAD_UNINT, waitMs, kMillisecondScale);
+                bool timedOut = false;
                 if (gTouchIrqEvents != seen || lineLow(*s)) clear_wait(current_thread(), THREAD_AWAKENED);
-                else if (thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT) ++s->idleWakes;
+                else if (thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT) {++s->idleWakes; timedOut = true;}
                 seen = gTouchIrqEvents;
-                if (!lineLow(*s)) {if ((++tick & 63) == 0) rows(*s); continue;}
+                if (!lineLow(*s)) {
+                    if (timedOut && native_touch_contacts) {
+                        fts_point pts[FTS_SLOTS];
+                        const unsigned n = fts_touch_contacts(&s->core, pts, FTS_SLOTS);
+                        if (n) publish(*s, n, pts);
+                    }
+                    if ((++tick & 63) == 0) rows(*s);
+                    continue;
+                }
             } else {
                 IOSleep(pollOnly ? 8 : 10);
             }
-            if (!drain(*s)) break;
+            if (!drain(*s)) {
+                ++s->rearms;
+                s->resetRc = fts_reset(&s->chip);
+                s->senseRc = fts_start_sensing(&s->chip);
+                IOSleep(20);
+                continue;
+            }
             if ((++tick & 15) == 0) rows(*s);
         }
     } while (0);

@@ -363,7 +363,11 @@ bool setupBuffer() {
     gAudio.dspAddr = pa | 1ull << 32;
     gAudio.bufferVa = reinterpret_cast<uint8_t *>(gAudio.low.va);
     native_audio_pa = gAudio.bufferPa;
-    memset(gAudio.bufferVa, 0, kBufferBytes);
+    {
+        volatile uint64_t *z64 = reinterpret_cast<volatile uint64_t *>(gAudio.bufferVa);
+        for (size_t i = 0; i < kBufferBytes / 8; ++i) z64[i] = 0;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
     return true;
 }
 
@@ -616,8 +620,17 @@ bool submit(uint64_t n) {
     const uint32_t slot = (uint32_t)(n % kSlots);
     int16_t *dst = reinterpret_cast<int16_t *>(gAudio.bufferVa + slot * kPeriodBytes);
     const uint32_t at = (uint32_t)((n * kPeriodFrames) % kRingFrames), head = kRingFrames - at < kPeriodFrames ? kRingFrames - at : kPeriodFrames;
-    memcpy(dst, gAudio.out + at * kChannels, head * kChannels * 2);
-    if (head < kPeriodFrames) memcpy(dst + head * kChannels, gAudio.out, (kPeriodFrames - head) * kChannels * 2);
+    {
+        volatile int16_t *vdst = dst;
+        const int16_t *src1 = gAudio.out + at * kChannels;
+        const size_t n1 = head * kChannels;
+        for (size_t i = 0; i < n1; ++i) vdst[i] = src1[i];
+        if (head < kPeriodFrames) {
+            const size_t n2 = (kPeriodFrames - head) * kChannels;
+            for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = gAudio.out[i];
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
     if (!gAudio.tone) {
         memset(gAudio.out + at * kChannels, 0, head * kChannels * 2);
         if (head < kPeriodFrames) memset(gAudio.out, 0, (kPeriodFrames - head) * kChannels * 2);
