@@ -771,6 +771,15 @@ static void hookOsLog(void *dso, void *log, uint8_t type, const char *format, ui
     }
     if (gRealOsLog) gRealOsLog(dso, log, type, format, buf, size);
 }
+static Boolean (*gRealAvg)(CFStringRef);
+static CFStringRef gAvgWebcamKey;
+static Boolean hookAvg(CFStringRef q) {
+    if (q && gAvgWebcamKey && (q == gAvgWebcamKey || CFEqual(q, gAvgWebcamKey))) {
+        notePath("A ", "AVGestalt webcamRecording forced false");
+        return 0;
+    }
+    return gRealAvg ? gRealAvg(q) : 0;
+}
 static void rebindMG(const struct mach_header_64 *h, intptr_t slide) {
     const struct load_command *lc = (const void *)(h + 1);
     const struct segment_command_64 *linkedit = NULL;
@@ -793,13 +802,18 @@ static void rebindMG(const struct mach_header_64 *h, intptr_t slide) {
     if (!gRealFopen) gRealFopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_DEFAULT, "fopen");
     if (!gRealIorPath) gRealIorPath = (io_registry_entry_t (*)(mach_port_t, const char *))dlsym(RTLD_DEFAULT, "IORegistryEntryFromPath");
     if (!gRealOsLog) gRealOsLog = (void (*)(void *, void *, uint8_t, const char *, uint8_t *, uint32_t))dlsym(RTLD_DEFAULT, "_os_log_impl");
+    if (!gRealAvg) gRealAvg = (Boolean (*)(CFStringRef))dlsym(RTLD_DEFAULT, "AVGestaltGetBoolAnswer");
+    if (!gAvgWebcamKey) {
+        CFStringRef *sym = (CFStringRef *)dlsym(RTLD_DEFAULT, "AVGQ3J3FEVOOCNOKKTK3XQPUQ47DYY");
+        if (sym) gAvgWebcamKey = *sym;
+    }
     static const char *const names[] = {"_MGGetBoolAnswer", "_AudioObjectGetPropertyData", "_AudioObjectGetPropertyDataSize",
                                         "_AudioObjectHasProperty", "___cxa_throw", "_MGGetProductType", "_fopen", "_IORegistryEntryFromPath",
-                                        "__os_log_impl"};
+                                        "__os_log_impl", "_AVGestaltGetBoolAnswer"};
     void *const fns[] = {(void *)hookMG, (void *)hookGet, (void *)hookGetSize, (void *)hookHas, (void *)hookThrow, (void *)hookPT,
-                         (void *)hookFopen, (void *)hookIorPath, (void *)hookOsLog};
+                         (void *)hookFopen, (void *)hookIorPath, (void *)hookOsLog, (void *)hookAvg};
     void *const have[] = {(void *)gRealMG, (void *)gRealGet, (void *)gRealGetSize, (void *)gRealHas, (void *)gRealThrow, (void *)gRealPT,
-                          (void *)gRealFopen, (void *)gRealIorPath, (void *)gRealOsLog};
+                          (void *)gRealFopen, (void *)gRealIorPath, (void *)gRealOsLog, (void *)gRealAvg};
     const uintptr_t base = (uintptr_t)slide + linkedit->vmaddr - linkedit->fileoff;
     const struct nlist_64 *syms = (const void *)(base + symtab->symoff);
     const char *strs = (const char *)(base + symtab->stroff);
@@ -817,8 +831,8 @@ static void rebindMG(const struct mach_header_64 *h, intptr_t slide) {
                 if (index & (INDIRECT_SYMBOL_ABS | INDIRECT_SYMBOL_LOCAL)) continue;
                 const char *name = strs + syms[index].n_un.n_strx;
                 unsigned n = 0;
-                while (n < 9 && strcmp(name, names[n])) ++n;
-                if (n == 9 || !have[n]) continue;
+                while (n < 10 && strcmp(name, names[n])) ++n;
+                if (n == 10 || !have[n]) continue;
                 void *const hook = ptrauth_sign_unauthenticated(ptrauth_strip(fns[n], ptrauth_key_function_pointer), ptrauth_key_asia,
                                                                 &slots[k]);
                 if (slots[k] == hook) continue;
