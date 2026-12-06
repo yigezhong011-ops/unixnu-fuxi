@@ -1285,8 +1285,8 @@ void audioLogThread(void *, wait_result_t) {
         for (unsigned i = 0; i < 16; ++i) if (i != 2 && i != 4 && i != 5 && s[i] != last[i]) changed = true;
         if (!changed && (tick % 240) != 0) continue;
         memcpy(last, s, sizeof last); memcpy(lastMic, m, sizeof lastMic); memcpy(lastAmps, a, sizeof lastAmps);
-        IOLog("fuxi audio: stage %d dsp %d answers %d map %#x sent %d back %d amps %#x pll %#x err %#x smmu %#x bus %#x/%#x op %#x i2cfail %d io %#x ms %d pa %#llx\n",
-              s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], (unsigned long long)native_audio_pa);
+        IOLog("fuxi audio: stage %d dsp %d answers %d map %#x sent %d back %d amps %#x pll %#x err %#x smmu %#x bus %#x/%#x op %#x i2cfail %d io %#x ms %d pa %#llx svc=%d/%d/%d/%d/%d/%d\n",
+              s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], (unsigned long long)native_audio_pa, native_audio_service[0], native_audio_service[1], native_audio_service[2], native_audio_service[3], native_audio_service[4], native_audio_service[5]);
         for (unsigned i = 0; i < CS35_AMPS; ++i)
             IOLog("fuxi audio: amp %u @%#x devid %#x rev %#x st1 %#x st3 %#x\n", i, cs35_address(i), a[i][0], a[i][1], a[i][2], a[i][3]);
         if (m[0]) IOLog("fuxi mic: stage %d prm %d rail %#x swr %#x link %#x devs %#x id %#x/%#x efuse %#x chip %#x tx %#x va %#x int %#x ms %d\n",
@@ -1296,7 +1296,7 @@ void audioLogThread(void *, wait_result_t) {
 }  // namespace
 
 extern "C" void sheng_audio_probe(void) {
-    unsigned mode = 1;
+    unsigned mode = 3; // 1=serve + 2=750Hz boot hardware speaker test tone
     (void)PE_parse_boot_argn("sheng-audio", &mode, sizeof mode);
     if (!mode || mode > 15 || native_audio_stats[0]) return;
     gAudio.mode = mode;

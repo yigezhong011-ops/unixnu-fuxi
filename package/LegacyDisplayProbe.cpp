@@ -29,17 +29,19 @@ extern "C" int boot_progress_prepare_scanout(void);
 extern "C" void boot_progress_cancel_scanout(void);
 extern "C" void boot_progress_stage(const char *);
 extern "C" const unsigned native_legacy_request_layout[6];
+extern "C" void sheng_software_aes_probe(void);
+extern "C" volatile int sheng_software_aes_state;
+extern "C" volatile uint32_t native_aes_registered, native_aes_kat_status, native_aes_nonce_key_uses, native_aes_completed;
+extern "C" void fuxi_network_stack_probe(void);
+extern "C" volatile int fuxi_netstack_state;
+extern "C" volatile uint32_t fuxi_netstack_opens, fuxi_netstack_props;
 extern "C" void native_keystore_probe(void);
 extern "C" void sheng_thermal_probe(void);
 extern "C" void sheng_cpufreq_probe(void);
 extern "C" void sheng_gpu_power_probe(void);
+extern "C" void fuxi_backlight_display_power(bool on);
 extern "C" void native_touch_probe(void);
 extern "C" void native_hid_input_probe(void);
-extern "C" void fuxi_hwdt_start_early(void);
-extern "C" void sheng_backlight_probe(void);
-extern "C" void fuxi_buttons_probe(void);
-extern "C" void sheng_bluetooth_probe(void);
-extern "C" void fuxi_wifi_link_probe(void);
 extern "C" void sheng_adsp_probe(void);
 extern "C" void sheng_audio_probe(void);
 extern "C" void sheng_battery_probe(void);
@@ -71,6 +73,7 @@ extern "C" volatile int native_staged_union_stage, native_staged_union_status,
                         native_ls_store_status, native_gestalt_cache_status;
 extern "C" void native_source_storage_mark_internal(void);
 extern "C" void fuxi_stall_diag_tick(unsigned sec);
+extern "C" {extern volatile uint32_t native_wifi_stats[29]; extern volatile uint32_t native_wifi_ep[16]; extern volatile uint32_t native_wifi_mhi[16];}
 extern "C" volatile uint32_t native_touch_contacts, native_touch_hid_reports, native_touch_irq_stats[4];
 extern "C" volatile int native_touch_last_x, native_touch_last_y;
 
@@ -221,7 +224,10 @@ void native_legacy_pm_observed(unsigned stage, IOReturn status, unsigned long or
     native_legacy_pm_status = status;
     native_legacy_pm_ordinal = (uint32_t)ordinal;
     native_legacy_pm_calls = native_legacy_pm_calls + 1;
-    if (stage == 3) native_legacy_pm_callbacks = native_legacy_pm_callbacks + 1;
+    if (stage == 3) {
+        native_legacy_pm_callbacks = native_legacy_pm_callbacks + 1;
+        if (status == kIOReturnSuccess) fuxi_backlight_display_power(ordinal != 0);
+    }
 }
 
 __attribute__((noinline)) void native_legacy_swap_validation_checkpoint(bool, unsigned, const void *, const void *) {
@@ -606,6 +612,51 @@ static void fuxiDpuDiagLog(unsigned sec) {
           native_staged_apps_mib, native_staged_apps_failed, native_staged_apps_error);
 }
 
+static void fuxiLogIokitBusy(unsigned sec, bool &quietReported) {
+    IOService *root = IOService::getServiceRoot();
+    const UInt32 busy = root ? root->getBusyState() : 0;
+    if (!busy) {
+        if (!quietReported) {
+            quietReported = true;
+            printf("[fuxi-iokit t=%us] quiet (busy=0) aes=%d(reg=%u kat=%u nonce=%u ops=%u) netstack=%d(open=%u prop=%u)\n",
+                   sec, sheng_software_aes_state, native_aes_registered,
+                   native_aes_kat_status, native_aes_nonce_key_uses, native_aes_completed,
+                   fuxi_netstack_state, fuxi_netstack_opens, fuxi_netstack_props);
+        }
+        return;
+    }
+    quietReported = false;
+    char line[384];
+    int at = snprintf(line, sizeof(line), "[fuxi-iokit t=%us] busy=%u aes=%d(reg=%u kat=%u):",
+                      sec, (unsigned)busy, sheng_software_aes_state,
+                      native_aes_registered, native_aes_kat_status);
+    unsigned shown = 0;
+    if (IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively)) {
+        while (OSObject *object = it->getNextObject()) {
+            IOService *service = OSDynamicCast(IOService, object);
+            if (!service || !service->getBusyState()) continue;
+            bool busyChild = false;
+            if (OSIterator *children = service->getChildIterator(gIOServicePlane)) {
+                while (OSObject *child = children->getNextObject()) {
+                    IOService *c = OSDynamicCast(IOService, child);
+                    if (c && c->getBusyState()) { busyChild = true; break; }
+                }
+                children->release();
+            }
+            if (busyChild) continue;
+            if (at < (int)sizeof(line) - 2) {
+                at += snprintf(line + at, sizeof(line) - at, " %s(%s,%u,%c)",
+                               service->getName(), service->getMetaClass()->getClassName(),
+                               (unsigned)service->getBusyState(),
+                               (service->getState() & kIOServiceMatchedState) ? 'm' : '-');
+            }
+            if (++shown >= 8) break;
+        }
+        it->release();
+    }
+    printf("%s\n", line);
+}
+
 static void fuxiStallDiagThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "fuxi-stall-diag");
     unsigned interval = 10;
@@ -615,8 +666,18 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
     if (interval > 60) interval = 60;
     IOSleep(35000);
     unsigned sec = 35;
-    for (unsigned round = 0; round < 30; ++round) {
+    bool quietReported = false;
+    // Keep sampling for the whole run (every 5 s after the first 30 rounds).
+    for (unsigned round = 0; ; ++round) {
+        if (round == 30) interval = 5;
+        fuxiLogIokitBusy(sec, quietReported);
         fuxi_stall_diag_tick(sec);
+        // fuxi probe: WiFi bring-up state (WifiProbe.cpp stats/endpoint/MHI words, layouts documented there).
+        printf("[fuxi-wifi t=%us] st=%d link=%x id=%x ms=%u | ep=%d %x %x | mhi=%d %x %x %x %x %x %x %x\n", sec,
+               (int)native_wifi_stats[0], native_wifi_stats[13], native_wifi_stats[15], native_wifi_stats[16],
+               (int)native_wifi_ep[0], native_wifi_ep[2], native_wifi_ep[3],
+               (int)native_wifi_mhi[0], native_wifi_mhi[1], native_wifi_mhi[3], native_wifi_mhi[4], native_wifi_mhi[5],
+               native_wifi_mhi[6], native_wifi_mhi[7], native_wifi_mhi[8]);
         const volatile uint32_t *d = native_legacy_direct;
         printf("[fuxi-snap-io t=%us] touch n=%u raw=(%d,%d) hid=%u irq=%u/%u | dpu flips=%u fence=%u(max=%uus to=%u slow=%u)\n",
                sec, native_touch_contacts, native_touch_last_x, native_touch_last_y,
@@ -678,6 +739,10 @@ static void fuxiDisplayDiagThread(void *, wait_result_t) {
 }
 
 void native_legacy_display_late_probe(void) {
+    // First: register SoftwareAES (IOAESAccelerator) for AppleImage4 /defaults matching
+    // and IONetworkStack so configd's InterfaceNamer opens it and publishes IOKit quiet.
+    sheng_software_aes_probe();
+    fuxi_network_stack_probe();
     {
         thread_t thread = nullptr;
         if (kernel_thread_start(fuxiDisplayDiagThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
@@ -794,7 +859,6 @@ void native_legacy_display_late_probe(void) {
                             if (kernel_thread_start(fuxiStallDiagThread, nullptr, &stallDiag) == KERN_SUCCESS)
                                 thread_deallocate(stallDiag);
                         }
-                        fuxi_hwdt_start_early();
                         sheng_thermal_probe();
                         sheng_cpufreq_probe();
                         // Bring up Adreno 740 and publish AGXAccelerator BEFORE launchd/backboardd starts
@@ -808,10 +872,6 @@ void native_legacy_display_late_probe(void) {
                         // Bring up Xiaomi 13 ST FTM5 touch controller and V57AP IOHIDDevice digitizer before backboardd starts.
                         native_touch_probe();
                         native_hid_input_probe();
-                        sheng_backlight_probe();
-                        fuxi_buttons_probe();
-                        sheng_bluetooth_probe();
-                        fuxi_wifi_link_probe();
                         sheng_adsp_probe();
                         sheng_audio_probe();
                         sheng_battery_probe();

@@ -14,7 +14,7 @@
 static_assert(sizeof(IOHIDEventService) == 0xc8, "V57AP 24A446 IOHIDEventService instance size");
 
 extern "C" {
-void native_buttons_set_sink(void (*sink)(void *, uint32_t), void *context);
+void fuxi_buttons_set_sink(void (*sink)(void *, uint32_t), void *context);
 volatile uint32_t fuxi_buttons_hid_events;
 }
 
@@ -90,13 +90,13 @@ public:
     }
 
     void handleStop(IOService *provider) override {
-        native_buttons_set_sink(nullptr, nullptr);
+        fuxi_buttons_set_sink(nullptr, nullptr);
         IOHIDEventService::handleStop(provider);
     }
 
     bool start(IOService *provider) override {
         if (!IOHIDEventService::start(provider)) return false;
-        native_buttons_set_sink(&FuxiHidButtons::buttonNotify, this);
+        fuxi_buttons_set_sink(&FuxiHidButtons::buttonNotify, this);
         return true;
     }
 

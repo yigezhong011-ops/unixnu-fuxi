@@ -10,6 +10,15 @@
     qcom,msm-id = <0x207 0x20000 0x207 0x10000 0x218 0x20000 0x218 0x10000>;
     qcom,board-id = <0x10008 0x0>;
 
+    // Export the radio before launchd evaluates wifid's device-tree condition (com.apple.wifid.plist
+    // _LimitLoadToDeviceTree = wlan, ...), as UniXNU-sheng's sheng.dts does. WifiProbe owns the PCIe
+    // resources and fills local-mac-address at runtime.
+    wlan {
+        compatible = "qcom,wcn7850";
+        unixnu,adt-name = "wlan";
+        status = "okay";
+    };
+
     memory@80000000 {
         device_type = "memory";
         // Single contiguous XNU handoff window (verified 8 GiB slice 0x8c0004000..0xac0004000
@@ -428,23 +437,3 @@
 // and ufsphy@1d80000 match sm8550.dtsi.
 &ufs { status = "okay"; };
 &ufsphy { status = "okay"; };
-
-/ {
-    bluetooth {
-        compatible = "qcom,wcn7850-bt";
-        device_type = "bluetooth";
-        unixnu,adt-name = "bluetooth";
-        transport-encoding = <1>;
-        transport-speed = <3200000>;
-        status = "okay";
-    };
-};
-
-/ {
-    wlan {
-        compatible = "qcom,wcn7850";
-        device_type = "wlan";
-        unixnu,adt-name = "wlan";
-        status = "okay";
-    };
-};

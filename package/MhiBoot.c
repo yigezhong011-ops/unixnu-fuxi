@@ -6,20 +6,13 @@ static void wr(MhiBoot *m, uint32_t reg, uint32_t value) {m->io.write(m->io.ctx,
 
 int mhi_boot_open(MhiBoot *m, const MhiIo *io)
 {
-    if (!m) return -1;
     for (unsigned i = 0; i < sizeof *m; ++i) ((uint8_t *)m)[i] = 0;
-    if (!io || !io->read || !io->write) {m->phase=MhiFailed;m->error=MhiErrLayout;return -1;}
     m->io = *io;
-    // WCN7850 BAR0 is 2 MiB. The caller's mapped extent includes BHI/BHIe;
-    // MHIREGLEN alone describes the MHI block and may exclude these interfaces.
     m->reglen = io->space ? io->space : rd(m, MHI_REGLEN);
-    if (m->reglen < 0x100 || m->reglen > 0x200000) {m->phase=MhiFailed;m->error=MhiErrLayout;return -1;}
     m->bhi = rd(m, MHI_BHIOFF);
     m->bhie = rd(m, MHI_BHIEOFF);
-    // Subtraction checks also reject UINT32_MAX offsets without wrapping.
-    const int good = m->bhi >= 0x100 && m->bhi <= m->reglen - (MHI_BHI_ERRCODE + 4) &&
-                     m->bhie >= 0x100 && m->bhie <= m->reglen - (MHI_BHIE_TXVECSTATUS + 4) &&
-                     !(m->bhi & 3) && !(m->bhie & 3);
+    const int good = m->reglen >= 0x100 && m->reglen <= 0x100000 && m->bhi >= 0x100 && m->bhi + MHI_BHI_ERRCODE + 4 <= m->reglen &&
+                     m->bhie >= 0x100 && m->bhie + MHI_BHIE_TXVECSTATUS + 4 <= m->reglen && !(m->bhi & 3) && !(m->bhie & 3);
     if (!good) {m->phase = MhiFailed; m->error = MhiErrLayout; return -1;}
     m->phase = MhiIdle;
     return 0;

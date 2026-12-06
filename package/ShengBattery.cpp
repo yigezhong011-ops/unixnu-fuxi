@@ -29,17 +29,17 @@ extern "C" {
 #include "ShengChargeAuth.h"
 }
 
-extern "C" void qcom_dwc3_vbus(int);
+extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
 // The USB-C owner (32779) shares this channel: QcomDwc3 asks what is on the cable over UCSI.
-extern "C" uint32_t qcom_ucsi_start(uint8_t *);
-extern "C" uint32_t qcom_ucsi_receive(const uint8_t *, uint32_t, uint8_t *);
-extern "C" uint32_t qcom_ucsi_tick(uint8_t *);
-extern "C" bool qcom_ucsi_polling(void);
-extern "C" uint32_t qcom_ucsi_request_data_host(uint8_t *);
-extern "C" int qcom_ucsi_data_host(void);
-extern "C" bool qcom_ucsi_connection(uint32_t *, uint32_t *);
-extern "C" ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *);
-extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t);
+extern "C" uint32_t qcom_ucsi_start(uint8_t *) __attribute__((weak_import));
+extern "C" uint32_t qcom_ucsi_receive(const uint8_t *, uint32_t, uint8_t *) __attribute__((weak_import));
+extern "C" uint32_t qcom_ucsi_tick(uint8_t *) __attribute__((weak_import));
+extern "C" bool qcom_ucsi_polling(void) __attribute__((weak_import));
+extern "C" uint32_t qcom_ucsi_request_data_host(uint8_t *) __attribute__((weak_import));
+extern "C" int qcom_ucsi_data_host(void) __attribute__((weak_import));
+extern "C" bool qcom_ucsi_connection(uint32_t *, uint32_t *) __attribute__((weak_import));
+extern "C" ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *) __attribute__((weak_import));
+extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __attribute__((weak_import));
 // [0] stage (1 class up, 2 channel registered, 3 channel up, 4 published; negative: the step that failed), [1] percent, [2] mV,
 // [3] mA, [4] temperature (raw), [5] flags (bit 0 present, 1 external, 2 charging, 3 full, 4 notifications enabled), [6] refresh
 // cycles, [7] answers, [8] timeouts | errors << 16, [9] notifications, [10] USB type (raw), [11] full mAh, [12] design mAh,
@@ -57,13 +57,6 @@ extern "C" {volatile int32_t native_charger_stats[16];}
 extern "C" {volatile int32_t native_charger_auth_stats[32];}
 
 namespace {
-// fuxi: on arm64e, IOWorkLoop::addEventSource decides whether an event source does work by comparing OSMemberFunctionCast(checkForWork)
-// of the source with that of the loop's command gate; with member function pointer type discrimination _ptmf2ptf returns the member
-// pointer's own virtual thunk, so the two are always equal and a software IOInterruptEventSource lands on the passive chain:
-// interruptOccurred signals the loop, but checkForWork is never called. The event source's kActive flag skips that comparison.
-struct ActiveSource : IOEventSource {
-    static void mark(IOEventSource *source) {static_cast<ActiveSource *>(source)->flags |= kActive;}
-};
 // The keyboard thread only writes atomics. This service and its event source live for the platform lifetime.
 volatile int gKeyboardAttached = -1;
 IOInterruptEventSource *volatile gKeyboardInbox;
@@ -217,6 +210,8 @@ class ShengBattery : public IOPMPowerSource {
         if (s.external_known) {
             setExternalConnected(s.external);
             setExternalChargeCapable(s.external);
+            // macOS powerd reads AppleRawExternalConnected to decide whether displayed capacity may rise while charging.
+            flag("AppleRawExternalConnected", s.external);
         }
         if (s.external_known && s.status_known) setIsCharging(s.charging);
         setAtCriticalLevel(s.critical);
@@ -233,24 +228,6 @@ class ShengBattery : public IOPMPowerSource {
         if (s.raw_mah > 0) number("AppleRawCurrentCapacity", s.raw_mah);
         if (s.full_mah > 0) {number("AppleRawMaxCapacity", s.full_mah); number("NominalChargeCapacity", s.full_mah);}
         if (s.design_mah > 0) number("DesignCapacity", s.design_mah);
-        // fuxi 2026-11-20: the status bar stayed at 50 % while CurrentCapacity followed the gauge. iOS powerd also reads the
-        // BatteryData dictionary of an AppleSmartBattery ("Battery does not report SOC" when it lacks StateOfCharge), so it is
-        // published with the same state of charge and the capacities.
-        if (OSDictionary *data = OSDictionary::withCapacity(6)) {
-            auto put = [&](const char *key, int64_t value) {
-                if (OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32)) {data->setObject(key, n); n->release();}
-            };
-            put("StateOfCharge", s.percent);
-            if (s.raw_mah > 0) put("RaRawCurrentCapacity", s.raw_mah);
-            if (s.full_mah > 0) put("Qmax", s.full_mah);
-            if (s.design_mah > 0) put("DesignCapacity", s.design_mah);
-            if (s.cycles > 0) put("CycleCount", s.cycles);
-            if (s.voltage_mv > 0) put("Voltage", s.voltage_mv);
-            const OSSymbol *key = OSSymbol::withCString("BatteryData");
-            if (key) setPSProperty(key, data);
-            OSSafeReleaseNULL(key);
-            data->release();
-        }
         OSDictionary *adapter = OSDictionary::withCapacity(5);
         if (adapter) {
             OSNumber *family = OSNumber::withNumber(s.adapter_family, 32);
@@ -436,7 +413,6 @@ public:
         refresh = IOTimerEventSource::timerEventSource(this, &ShengBattery::refreshAction);
         ucsiTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::ucsiTick);
         authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
-        if (inbox) ActiveSource::mark(inbox);   // fuxi 2026-11-14
         if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !authTimer || loop->addEventSource(inbox) != kIOReturnSuccess ||
             loop->addEventSource(request) != kIOReturnSuccess || loop->addEventSource(refresh) != kIOReturnSuccess ||
             loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess)

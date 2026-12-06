@@ -246,8 +246,6 @@ int rpmhSend(Session &s, const QcomRscLayout &layout, const uint32_t *addresses,
     const unsigned n = qcom_rpmh_active_request(&layout, s.tcs, addresses, values, count, writes, 24);
     if (!n) return -22;
     for (unsigned k = 0; k < n; ++k) wr32(s.rsc.va, kTcsOffset + writes[k].offset, writes[k].value);
-    // AdspProbe attaches rscIrq on Apps RSC DRV2 and clears irq_status as soon as TCS completes;
-    // accept either irq_status bit or TCS returning to idle (status & 1) after settle.
     for (i = 0; i < 200; ++i) {
         if ((rd32(s.rsc.va, kTcsOffset + layout.irq_status) & (1u << s.tcs)) ||
             (i >= 20 && (rd32(s.rsc.va, kTcsOffset + base + layout.status) & 1u))) break;
@@ -508,6 +506,9 @@ static void touchThread(void *, wait_result_t) {
         for (;;) {
             native_touch_loop_step = 1;
             if (irqArmed) {
+                // FTM5 is delta-driven and stops asserting IRQ when a finger pauses mid-gesture;
+                // emit 60 Hz (16 ms) keepalive reports while contacts are held so SpringBoard's
+                // swipe-up-and-pause App Switcher recognizer sees velocity drop to zero promptly.
                 const uint32_t waitMs = native_touch_contacts ? 16u : 100u;
                 assert_wait_timeout((event_t)&gTouchIrqEvents, THREAD_UNINT, waitMs, kMillisecondScale);
                 bool timedOut = false;

@@ -12,8 +12,3 @@ bool qcom_ucsi_polling(void) {return false;}
 uint32_t qcom_ucsi_request_data_host(uint8_t *out) {(void)out; return 0;}
 int qcom_ucsi_data_host(void) {return 0;}
 bool qcom_ucsi_connection(uint32_t *a, uint32_t *b) {if (a) *a = 0; if (b) *b = 0; return false;}
-void fuxi_modem_ipcc(uint32_t id) {(void)id;}
-volatile uint64_t armcpu_sgi_unexpected = 0;
-volatile uint32_t armcpu_sgi_unexpected_id = 0;
-volatile uint32_t armcpu_sgi_unexpected_core = 0;
-volatile uint32_t armcpu_sgi_unexpected_mask = 0;

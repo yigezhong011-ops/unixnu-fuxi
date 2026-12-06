@@ -17,10 +17,13 @@
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
-extern "C" IOService *native_hid_input_allocate(void);
 extern "C" void fuxi_hid_buttons_static_init(void) __asm__("__GLOBAL__sub_I_FuxiHidButtons.cpp");
-extern "C" IOService *fuxi_hid_buttons_allocate(void);
+extern "C" IOService *native_hid_input_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
+extern "C" IOService *fuxi_hid_buttons_allocate(void);
+extern "C" void fuxi_buttons_probe(void);
+extern "C" void fuxi_backlight_probe(void);
+extern "C" void sheng_wifi_probe(void);   // WifiProbe.cpp, boot-arg wifi=N (own thread)
 
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -39,6 +42,7 @@ extern volatile uint32_t native_legacy_transfer_calls;
 volatile uint64_t *native_touch_report_ring;
 volatile uint32_t native_touch_report_count;
 
+// native_buttons_set_sink is provided by FuxiButtonProbe.cpp (PMIC power/volume keys).
 
 static unsigned autoConfigured, autoFirst, autoCount, autoInterval, autoSent;
 static uint64_t autoNext, autoFrequency;
@@ -169,6 +173,9 @@ void native_hid_input_probe(void) {
     if (!PE_parse_boot_argn("offline-hid-input", &enabled, sizeof(enabled)) || enabled != 1) return;
     if (native_hid_stage) return;
     native_hid_stage = 1;
+    fuxi_buttons_probe();  // PMIC power/volume keys -> report 2 (buttons=1), see FuxiButtonProbe.cpp
+    fuxi_backlight_probe();  // DSI DCS panel brightness service (backlight=1), see FuxiBacklight.cpp
+    sheng_wifi_probe();
     native_hid_load_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     if (!native_hid_load_status)
         native_hid_matching_load_status = OSKext::loadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver",
@@ -182,7 +189,26 @@ void native_hid_input_probe(void) {
         OSSafeReleaseNULL(name);
     }
     bool started = false;
+    bool btnStarted = false;
+    int btnMetaStatus = -1;
     if (native_hid_load_status == 0) {
+        if (native_hid_class_sizes[2] == 0xc8) {
+            if (void *btnHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name)) {
+                fuxi_hid_buttons_static_init();
+                btnMetaStatus = OSMetaClass::postModLoad(btnHandle);
+                if (!btnMetaStatus) {
+                    IOService *platform = IOService::getPlatform();
+                    IOService *buttons = fuxi_hid_buttons_allocate();
+                    bool btnValid = buttons && buttons->metaCast("IOHIDEventService") && buttons->init();
+                    bool btnAttached = btnValid && platform && buttons->attach(platform);
+                    btnStarted = btnAttached && buttons->start(platform);
+                    if (!btnStarted && buttons) {
+                        if (btnAttached) buttons->detach(platform);
+                        OSSafeReleaseNULL(buttons);
+                    }
+                }
+            }
+        }
         OSDictionary *match = IOService::serviceMatching("IOHIDResource");
         IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
         native_hid_resource_found = resource != nullptr;
@@ -222,32 +248,14 @@ void native_hid_input_probe(void) {
                 }
             }
         }
-        if (native_hid_class_sizes[2] == 0xc8) {
-            if (void *btnHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name)) {
-                fuxi_hid_buttons_static_init();
-                const int btnMeta = OSMetaClass::postModLoad(btnHandle);
-                bool btnStarted = false;
-                if (!btnMeta) {
-                    IOService *platform = IOService::getPlatform();
-                    IOService *buttons = fuxi_hid_buttons_allocate();
-                    bool btnValid = buttons && buttons->metaCast("IOHIDEventService") && buttons->init();
-                    bool btnAttached = btnValid && platform && buttons->attach(platform);
-                    btnStarted = btnAttached && buttons->start(platform);
-                    if (!btnStarted && buttons) {
-                        if (btnAttached) buttons->detach(platform);
-                        OSSafeReleaseNULL(buttons);
-                    }
-                }
-                printf("[fuxi-hid] FuxiHidButtons meta=%d started=%u\n", btnMeta, btnStarted ? 1u : 0u);
-            }
-        }
         OSSafeReleaseNULL(resource);
         OSSafeReleaseNULL(match);
     }
     native_hid_stage = 3;
-    printf("[fuxi-hid] load=%d evt=%d res=%u devSize=%u meta=%d started=%u\n",
+    printf("[fuxi-hid] load=%d evt=%d res=%u devSize=%u evtSvcSize=%u meta=%d started=%u btnMeta=%d btnStarted=%u\n",
            native_hid_load_status, native_hid_matching_load_status, native_hid_resource_found,
-           native_hid_class_sizes[4], native_hid_input_meta_status, started ? 1u : 0u);
+           native_hid_class_sizes[4], native_hid_class_sizes[2], native_hid_input_meta_status,
+           started ? 1u : 0u, btnMetaStatus, btnStarted ? 1u : 0u);
     native_hid_checkpoint();
 }
 }

@@ -45,7 +45,7 @@ PURE_TARGET = int(ld_abi['pure_target'], 16)
 
 
 def run(cmd, **kw):
-    return subprocess.check_output([str(x) for x in cmd], timeout=900, **kw)
+    return subprocess.check_output([str(x) for x in cmd], timeout=300, **kw)
 
 
 def require(v, why):
@@ -134,7 +134,7 @@ def object_vtable(data, found, name, count):
     return [entries.get(va + 16 + i * 8) for i in range(count)]
 
 
-def compile_from_record(rec, src, dst, extra=(), is_cpp=True, werror=True, add_osfmk=True):
+def compile_from_record(rec, src, dst, extra=(), is_cpp=True):
     cmd, args, i = [], rec['arguments'], 0
     while i < len(args):
         value = args[i]
@@ -150,13 +150,11 @@ def compile_from_record(rec, src, dst, extra=(), is_cpp=True, werror=True, add_o
         elif not value.startswith('-W'):
             cmd.append(value)
         i += 1
-    cmd += ['-Wall', '-Wextra', *(['-Werror'] if werror else []), '-Wno-unused-parameter', '-mgeneral-regs-only']
+    cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
     if is_cpp:
         cmd += ['-Wno-c99-designator', '-Wno-reorder-init-list',
                 '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']
-    if add_osfmk:
-        cmd += ['-I', str(ROOT / '.cache/xnu-work/osfmk')]
-    cmd += [str(x) for x in extra]
+    cmd += ['-I', str(ROOT / '.cache/xnu-work/osfmk'), *[str(x) for x in extra]]
     run(cmd, cwd=rec['directory'])
 
 
@@ -220,16 +218,10 @@ def bind_hid_abi(obj_path, abi, expected_vtable, base_token, data_syms, stem_pre
 def main():
     cxx_rec = json.loads((OBJ / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
     c_rec = json.loads((OBJ / 'osfmk/DEVELOPMENT/startup.o.json').read_text().strip().rstrip(','))
-    bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
 
     hid_refer = (ROOT / 'refer/IOHIDFamily').resolve()
     fts_refer = (ROOT / 'refer/FuxiFtsTouch').resolve()
     sheng_hid_refer = (ROOT / 'refer/ShengHidInput').resolve()
-    qbt_root = (ROOT / 'refer/QcaBluetooth').resolve()
-    require((qbt_root / 'include/qbt.h').is_file(), 'missing refer/QcaBluetooth')
-    run(['python3', qbt_root / 'tools/prepare-linux.py'])
-    wifi_module = (ROOT / 'refer/Ath12kWifiLegacy').resolve()
-    require((wifi_module / 'include/nw_abi.h').is_file(), 'missing refer/Ath12kWifiLegacy')
     geni_spi_dir = (ROOT / 'drivers/QcomGeniSpi').resolve()
     for p, label in (
         (hid_refer / 'IOHIDFamily/IOHIDDevice.h', 'refer/IOHIDFamily'),
@@ -256,10 +248,11 @@ def main():
     shutil.copyfile(macos_sdk / 'usr/include/TargetConditionals.h', include / 'TargetConditionals.h')
     sdk_kernel = macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
 
-    # Stage NativeHidInput.cpp with Xiaomi 13 (1080x2400 portrait) 48-px edge gesture thresholds.
+    # Stage NativeHidInput.cpp with Xiaomi 13 (1080x2400 @3x portrait) edge gesture thresholds:
+    # 72 px (24 pt) horizontal back-swipe edge, 96 px (32 pt, ~5.8 mm) vertical Home/Control-Center edge.
     nhi_src_text = (sheng_hid_refer / 'NativeHidInput.cpp').read_text()
     old_edge = 'static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;'
-    new_edge = 'static const int32_t kEdgeX=48*65536/1080,kEdgeY=48*65536/2400;'
+    new_edge = 'static const int32_t kEdgeX=72*65536/1080,kEdgeY=96*65536/2400;'
     require(old_edge in nhi_src_text, 'NativeHidInput.cpp missing expected kEdgeX/kEdgeY line')
     staged_nhi = OUT / 'NativeHidInput.cpp'
     staged_nhi.write_text(nhi_src_text.replace(old_edge, new_edge, 1))
@@ -273,7 +266,6 @@ def main():
         extra=['-DNATIVE_HID_SOURCE_API=1', '-I', include, '-idirafter', sdk_kernel],
         is_cpp=True,
     )
-
     hid_bindings, hid_slots, hid_bind_objs = bind_hid_abi(
         nhi_obj,
         hid_abi,
@@ -289,6 +281,8 @@ def main():
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp', nhi_obj, hid_late])
 
+    # Compile FuxiHidButtons.cpp (native in-kernel IOHIDEventService subclass for hardware buttons)
+    # against public IOHIDFamily headers and verify exact V57AP 24A446 IOHIDEventService PAC vtable.
     pkg = DEVICE / 'package'
     btn_obj = OUT / 'FuxiHidButtons.o'
     compile_from_record(
@@ -312,45 +306,32 @@ def main():
          '--globalize-symbol=__GLOBAL__sub_I_FuxiHidButtons.cpp', btn_obj, btn_late])
 
     # Compile HidInputProbe, FuxiTouchProbe, FuxiFtsTouch, QcomGeniSpi, and QcomRpmh.
-    pkg = DEVICE / 'package'
     touch_inc = ['-I', pkg, '-I', fts_refer, '-I', geni_spi_dir]
     compile_from_record(cxx_rec, pkg / 'HidInputProbe.cpp', OUT / 'HidInputProbe.o', extra=['-I', pkg], is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'FuxiTouchProbe.cpp', OUT / 'FuxiTouchProbe.o', extra=touch_inc, is_cpp=True)
-    compile_from_record(cxx_rec, pkg / 'FuxiButtons.cpp', OUT / 'FuxiButtons.o', extra=['-I', pkg], is_cpp=True)
-    compile_from_record(cxx_rec, pkg / 'BacklightProbe.cpp', OUT / 'BacklightProbe.o', extra=['-I', pkg], is_cpp=True)
-    compile_from_record(cxx_rec, pkg / 'AppleARMBacklight.cpp', OUT / 'AppleARMBacklight.o', extra=['-I', pkg], is_cpp=True)
-    bl_late = OUT / 'AppleARMBacklight.late.o'
+    compile_from_record(cxx_rec, pkg / 'FuxiButtonProbe.cpp', OUT / 'FuxiButtonProbe.o', extra=['-I', pkg], is_cpp=True)
+    # Panel brightness (DSI DCS, boot-arg backlight=1): the service's static initializer runs from FuxiBacklightProbe between
+    # preModLoad and postModLoad, so it is taken out of __mod_init_func and made global, as for NativeHidInput.
+    compile_from_record(cxx_rec, pkg / 'FuxiBacklight.cpp', OUT / 'FuxiBacklight.o', extra=['-I', pkg], is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiBacklightProbe.cpp', OUT / 'FuxiBacklightProbe.o', extra=['-I', pkg], is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
-         '--globalize-symbol=__GLOBAL__sub_I_AppleARMBacklight.cpp', OUT / 'AppleARMBacklight.o', bl_late])
-    bt_inc = [
-        '-I', pkg,
-        '-I', qbt_root / 'include',
-        '-I', qbt_root / 'src',
-        '-I', qbt_root / 'shim',
-        '-I', qbt_root / 'out/linux',
-        '-I', ROOT / 'kits/ArmSmmu4K',
-    ]
-    compile_from_record(cxx_rec, pkg / 'FuxiBluetooth.cpp', OUT / 'FuxiBluetooth.o', extra=bt_inc, is_cpp=True)
-    compile_from_record(cxx_rec, pkg / 'FuxiBtFirmware.cpp', OUT / 'FuxiBtFirmware.o', extra=bt_inc, is_cpp=True)
-    wifi_inc = ['-I', pkg, '-I', wifi_module / 'include', '-I', ROOT / 'kits/ArmSmmu4K']
-    wifi_objs = []
-    for name in ('FuxiWifiProbe.cpp', 'FuxiWifiLink.cpp', 'FuxiWifiMhi.cpp', 'FuxiWifiNw21.cpp', 'FuxiWifiFwPart.cpp', 'FuxiWifiNet.cpp'):
-        dst = OUT / (Path(name).stem + '.wifi.o')
-        compile_from_record(cxx_rec, pkg / name, dst, extra=wifi_inc, is_cpp=True, werror=False)
-        if name == 'FuxiWifiNet.cpp':
-            late = OUT / 'FuxiWifiNet.late.o'
-            run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
-                 '--globalize-symbol=__GLOBAL__sub_I_FuxiWifiNet.cpp', dst, late])
-            dst = late
-        wifi_objs.append(dst)
-    mhi_dst = OUT / 'MhiBoot.wifi.o'
-    compile_from_record(c_rec, pkg / 'MhiBoot.c', mhi_dst, extra=wifi_inc, is_cpp=False, werror=False)
-    wifi_objs.append(mhi_dst)
-    wifi_clang = cxx_rec['arguments'][0]
-    wifi_out = run(['python3', DEVICE / 'scripts/build-native-wifi-27.py', wifi_module, OUT / 'ath12k-wifi-legacy', wifi_clang], text=True)
-    wifi_mod_objs = [Path(line.split(' ', 1)[1]) for line in wifi_out.splitlines() if line.startswith('OBJ ')]
-    require(len(wifi_mod_objs) >= 50, f'Ath12kWifiLegacy expected >=50 objects, got {len(wifi_mod_objs)}')
-    wifi_objs.extend(wifi_mod_objs)
+         '--globalize-symbol=__GLOBAL__sub_I_FuxiBacklight.cpp', OUT / 'FuxiBacklight.o', OUT / 'FuxiBacklight.late.o'])
+
+    # WiFi (Ath12kWifi + the sheng UniXNU-sheng@1dea4c6 board code, boot-arg wifi=5): WifiProbe drives PCIe0, the WCN7850 power and
+    # MHI; WifiNet is the iOS network interface, registered late like the brightness service. Ported sources keep sheng's warnings.
+    wifi_dir = Path(os.environ.get('ATH12K_WIFI_DIR') or ROOT / 'drivers/Ath12kWifi')
+    require((wifi_dir / 'include/nw_abi.h').is_file(), f'missing {wifi_dir}/include/nw_abi.h (Ath12kWifi)')
+    wifi_inc = ['-I', pkg, '-I', wifi_dir / 'include', '-Wno-error', '-w']
+    compile_from_record(cxx_rec, pkg / 'WifiProbe.cpp', OUT / 'WifiProbe.o', extra=wifi_inc, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'WifiNet.cpp', OUT / 'WifiNet.o', extra=wifi_inc, is_cpp=True)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp', OUT / 'WifiNet.o', OUT / 'WifiNet.late.o'])
+    wifi_objects = [OUT / 'WifiProbe.o', OUT / 'WifiNet.late.o']
+    for src in (pkg / 'MhiBoot.c', pkg / 'FuxiWifiGlue.c'):
+        compile_from_record(c_rec, src, OUT / (src.stem + '.o'), extra=wifi_inc, is_cpp=False)
+        wifi_objects.append(OUT / (src.stem + '.o'))
+    wifi_objects += [Path(line.split(' ', 1)[1]) for line in subprocess.check_output(['python3', str(ROOT / 'scripts/build-ath12k-wifi.py'), str(wifi_dir), str(OUT / 'ath12k-wifi')], timeout=3600,
+                                                                 text=True).splitlines() if line.startswith('OBJ ')]
 
     c_objects = []
     for src in (
@@ -358,30 +339,14 @@ def main():
         fts_refer / 'FtsTouchCore.c',
         geni_spi_dir / 'GeniSpi.c',
         pkg / 'QcomRpmh.c',
-        pkg / 'GeniI2c.c',
     ):
         dst = OUT / (src.stem + '.o')
         compile_from_record(c_rec, src, dst, extra=touch_inc, is_cpp=False)
         c_objects.append(dst)
-    for src in (
-        qbt_root / 'src/qbt_core.c',
-        qbt_root / 'src/qbt_linux.c',
-        qbt_root / 'src/qbt_geni.c',
-        qbt_root / 'src/qbt_transport.c',
-        qbt_root / 'out/linux/btqca.c',
-        pkg / 'Sm8550GeniUart.c',
-        pkg / 'Sm8550Gcc.c',
-        pkg / 'Sm8550QupDma.c',
-        pkg / 'FuxiWcnPower.c',
-    ):
-        dst = OUT / (src.stem + '.bt.o')
-        compile_from_record(bsd_rec, src, dst, extra=[*bt_inc, '-Wno-sign-compare', '-Wno-unused-function'], is_cpp=False, werror=False, add_osfmk=False)
-        c_objects.append(dst)
-
 
     # ---- Stage 3: SM8550 ADSP + Shared IPC (SMEM/GLINK/QRTR) + Audio + Battery ----
     s3_objs = []
-    s3_cpp_flags = [*touch_inc, '-Wno-pointer-bool-conversion', '-Wno-unused-function', '-Wno-sign-compare', '-Wno-shadow']
+    s3_cpp_flags = [*touch_inc, '-Wno-error', '-w']
     for src_name in (
         'AdspProbe.cpp',
         'FuxiAdspFirmware.cpp',
@@ -391,7 +356,7 @@ def main():
         'ShengBattery.cpp',
     ):
         dst = OUT / (Path(src_name).stem + '.s3.o')
-        compile_from_record(cxx_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=True, werror=False)
+        compile_from_record(cxx_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=True)
         if src_name in ('ShengAudioService.cpp', 'ShengBattery.cpp'):
             late_dst = OUT / (Path(src_name).stem + '.s3.late.o')
             sym = f'__GLOBAL__sub_I_{src_name}'
@@ -405,7 +370,7 @@ def main():
         'ShengBattmgr.c', 'ShengChargeAuth.c', 'FuxiUcsiStubs.c',
     ):
         dst = OUT / (Path(src_name).stem + '.s3.o')
-        compile_from_record(c_rec, pkg / src_name, dst, extra=[*touch_inc, '-Wno-sign-compare', '-Wno-unused-function'], is_cpp=False, werror=False)
+        compile_from_record(c_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=False)
         s3_objs.append(dst)
 
     archive = OUT / 'libFuxiTouchHid.a'
@@ -417,13 +382,11 @@ def main():
         *hid_event_bind_objs,
         OUT / 'HidInputProbe.o',
         OUT / 'FuxiTouchProbe.o',
-        OUT / 'FuxiButtons.o',
-        OUT / 'BacklightProbe.o',
-        bl_late,
-        OUT / 'FuxiBluetooth.o',
-        OUT / 'FuxiBtFirmware.o',
-        *wifi_objs,
+        OUT / 'FuxiButtonProbe.o',
+        OUT / 'FuxiBacklight.late.o',
+        OUT / 'FuxiBacklightProbe.o',
         *c_objects,
+        *wifi_objects,
         *s3_objs,
     ]
     run(['xcrun', 'ar', 'rcs', archive, *objects])
@@ -432,9 +395,12 @@ def main():
         'vtable': hid_abi['vtable'],
         'slots': len(hid_slots),
         'bindings': {n: hex(v) for n, v in sorted(hid_bindings.items())},
+        'event_service_vtable': hid_event_abi['vtable'],
+        'event_service_slots': len(hid_event_slots),
+        'event_service_bindings': {n: hex(v) for n, v in sorted(hid_event_bindings.items())},
         'archive_sha256': sha(archive),
     }, indent=2) + '\n')
-    print(f'Built fuxi FTM5 touch + V57AP {BUILD} HID archive: {len(hid_bindings)} IOHIDDevice bindings, {len(objects)} objects')
+    print(f'Built fuxi FTM5 touch + V57AP {BUILD} HID archive: {len(hid_bindings)} IOHIDDevice + {len(hid_event_bindings)} IOHIDEventService bindings, {len(objects)} objects')
 
 
 if __name__ == '__main__':
