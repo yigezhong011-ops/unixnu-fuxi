@@ -184,6 +184,7 @@ kernel_args = [
   "backlight=1",
   "wifi=5",
   "wifi-aj=1",
+  "bluetooth=1",
   "touch-hid=1",
   "thermal=1",
   # thermal-ms=200 dropped: same as ThermalProbe.cpp default, keeps the command line under 1000 bytes

@@ -844,6 +844,42 @@ def ensure_os_launchd_plist(unixnu, device, os_profile, dest, keep_dmg, mod, wor
     return dest
 
 
+def ensure_os_bt_files(unixnu, device, os_profile, bt_root, keep_dmg, mod, work):
+    bt_bin = bt_root / 'usr/sbin/bluetoothd'
+    bt_hal = bt_root / 'System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver'
+    if bt_bin.is_file() and bt_hal.is_dir():
+        return bt_root
+    sys.path.insert(0, str(unixnu / 'scripts'))
+    from unixnu.cli import parser as cli_parser
+    from unixnu.config import Context
+    from unixnu.ipsw import Ipsw
+
+    cli = cli_parser().parse_args(['build', 'kernel', '--os', os_profile, '-D', str(device)])
+    ctx = Context(cli)
+    os_dmg = Ipsw(ctx).disk_image('OS')
+    aea = os_dmg.with_suffix(os_dmg.suffix + '.aea')
+    if aea.is_file() and aea.with_suffix(aea.suffix + '.json').is_file():
+        aea.unlink()
+    try:
+        mount_work = work / 'os-bt-mount'
+        mount_work.mkdir(parents=True, exist_ok=True)
+        with mod.os_mount(os_dmg, mount_work) as mount:
+            src_bin = mount / 'usr/sbin/bluetoothd'
+            if not src_bin.is_file():
+                raise SystemExit(f'Missing usr/sbin/bluetoothd in mounted OS image {mount}')
+            bt_bin.parent.mkdir(parents=True, exist_ok=True)
+            bt_bin.write_bytes(src_bin.read_bytes())
+            src_hal = mount / 'System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver'
+            if src_hal.is_dir():
+                shutil.rmtree(bt_hal, ignore_errors=True)
+                bt_hal.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src_hal, bt_hal)
+    finally:
+        if not keep_dmg and os_dmg.is_file():
+            os_dmg.unlink()
+    return bt_root
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--unixnu', type=Path, required=True, help='Path to the UniXNU checkout')
@@ -855,6 +891,9 @@ def main():
     parser.add_argument('--os', default='ios-27.0.1-24A446-v57ap', help='OS profile name for launchd.plist extraction when --wifi is set')
     parser.add_argument('--os-launchd-plist', type=Path, default=None, help='Cached original System/Library/xpc/launchd.plist path')
     parser.add_argument('--keep-dmg', action='store_true', help='Keep downloaded OS DMG after extracting launchd.plist')
+    parser.add_argument('--bluetooth', action='store_true', help='Bundle signed QcaBluetooth userspace, WCN7850 BT firmware, and BTAudioHALPlugin.driver')
+    parser.add_argument('--qca-bluetooth', type=Path, default=None, help='Path to QcaBluetooth checkout')
+    parser.add_argument('--os-bt-dir', type=Path, default=None, help='Cached OS bluetoothd + BTAudioHALPlugin.driver root')
     args = parser.parse_args()
 
     device = Path(__file__).resolve().parents[1]
@@ -993,6 +1032,48 @@ def main():
             struct.pack_into('<IIQ', cur, 8, cur_count + added, cur_res, len(cur))
             candidate_addon.write_bytes(cur)
             print(f'PASS: appended ShengAudio.driver ({added} files) into NGPUADD2 ({len(cur)} bytes)')
+        if args.bluetooth:
+            bt_script = Path(__file__).resolve().parent / 'build-bluetooth-userspace.py'
+            qbt_path = (args.qca_bluetooth.expanduser().resolve() if args.qca_bluetooth else (device.parent / 'QcaBluetooth').resolve())
+            bt_os_root = (args.os_bt_dir.expanduser().resolve() if args.os_bt_dir else (work / 'os-bt'))
+            ensure_os_bt_files(unixnu, device, args.os, bt_os_root, args.keep_dmg, mod, work)
+            bt_out = work / 'bluetooth'
+            subprocess.run([
+                sys.executable, str(bt_script), str(bt_out), 'ios27',
+                '--os-root', str(bt_os_root), '--component', str(qbt_path),
+            ], check=True)
+            bt_report = json.loads((bt_out / 'report.json').read_text())
+            cur = bytearray(candidate_addon.read_bytes())
+            cur_count, cur_res, cur_total = struct.unpack_from('<IIQ', cur, 8)
+            assert cur[:8] == b'NGPUADD2' and cur_total == len(cur)
+            bt_added = 0
+            def _append_tree(prefix, src_dir):
+                nonlocal bt_added
+                for fp in sorted(src_dir.rglob('*')):
+                    if not fp.is_file():
+                        continue
+                    rel = prefix.rstrip('/') + '/' + fp.relative_to(src_dir).as_posix()
+                    raw_b = fp.read_bytes()
+                    packed_b = zlib.compress(raw_b, 6)
+                    st_mode = fp.stat().st_mode & 0o777
+                    mode_b = 0o755 if (st_mode & 0o111) else 0o644
+                    name_b = rel.encode('utf-8') + b' '
+                    rec = bytearray()
+                    rec.extend(struct.pack('<IIQQ', len(name_b), mode_b, len(raw_b), len(packed_b)))
+                    rec.extend(name_b)
+                    rec.extend(b' ' * ((-len(name_b)) & 7))
+                    rec.extend(packed_b)
+                    rec.extend(b' ' * ((-len(packed_b)) & 7))
+                    cur.extend(rec)
+                    bt_added += 1
+            for prefix, rel_dir in bt_report.get('directories', {}).items():
+                _append_tree(prefix, bt_out / rel_dir)
+            bthal_dir = bt_os_root / 'System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver'
+            if bthal_dir.is_dir():
+                _append_tree('audio/BTAudioHALPlugin.driver', bthal_dir)
+            struct.pack_into('<IIQ', cur, 8, cur_count + bt_added, cur_res, len(cur))
+            candidate_addon.write_bytes(cur)
+            print(f'PASS: appended QcaBluetooth runtime + firmware + BTAudioHALPlugin ({bt_added} files) into NGPUADD2 ({len(cur)} bytes)')
         hashes = mod.addon_hashes(candidate_addon, work / 'addon')
         if not hashes:
             raise SystemExit('No verified executable CDHashes extracted from GPU addon')

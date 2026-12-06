@@ -45,6 +45,7 @@ extern "C" void native_hid_input_probe(void);
 extern "C" void sheng_adsp_probe(void);
 extern "C" void sheng_audio_probe(void);
 extern "C" void sheng_battery_probe(void);
+extern "C" void sheng_bluetooth_probe(void);
 extern "C" volatile uint32_t native_gpu_power_stage, native_gpu_metal_stage, native_gpu_probe_done;
 extern "C" int32_t native_gpu_zap[8];
 extern "C" volatile int native_gpu_addon_stage, native_gpu_addon_status;
@@ -875,6 +876,7 @@ void native_legacy_display_late_probe(void) {
                         sheng_adsp_probe();
                         sheng_audio_probe();
                         sheng_battery_probe();
+                        sheng_bluetooth_probe();
                         return;
                     }
                 }

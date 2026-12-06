@@ -48,6 +48,11 @@ jobs:
           repository: Mrioosts/uefi-fuxi
           path: uefi-fuxi
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/QcaBluetooth
+          ref: a47409377c4f150fa8a92e5c6199a1c9bb376e2b
+          path: QcaBluetooth
       - name: tools
         run: |
           if [ "${{ inputs.root_image_only }}" = "true" ]; then
@@ -158,6 +163,14 @@ jobs:
         with:
           path: UniXNU/out/fuxi/${{ inputs.os }}/fuxi/xpc/os-launchd.plist
           key: fuxi-os-launchd-plist-${{ inputs.os }}-v1
+      - name: restore os bluetooth cache
+        if: ${{ !inputs.root_image_only }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-bt
+            UniXNU-fuxi/.cache/firmware/qca
+          key: fuxi-os-bt-${{ inputs.os }}-v1
       - name: gpu addon and owner trust
         if: ${{ !inputs.root_image_only }}
         working-directory: UniXNU-fuxi
@@ -175,6 +188,9 @@ jobs:
             --wifi \
             --os "${{ inputs.os }}" \
             --os-launchd-plist "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/xpc/os-launchd.plist" \
+            --bluetooth \
+            --qca-bluetooth ../QcaBluetooth \
+            --os-bt-dir "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-bt" \
             "${extra[@]}"
       - name: check rust metal bridge output
         id: bridge-output
