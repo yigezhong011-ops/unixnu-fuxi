@@ -111,6 +111,12 @@ text_fixups = [
   # unconditional b +0x44 (11000014) so SpringBoard skips Apple Exclave/SIL indicator-name
   # validation instead of raising CASecureIndicatorLayerInvalidName.
   "dyld_shared_cache_arm64e.01,416f058,21020054,11000014",
+  # V57AP (iPhone 17) UIKitCore -[UIKeyboardInputModeController isDictationLanguageEnabled:]
+  "dyld_shared_cache_arm64e.01,4c8e65c,17010037,08000014",
+  # V57AP (iPhone 17) UIKitCore -[UIDictationController init]
+  "dyld_shared_cache_arm64e.01,4702038,c0120034,96000014",
+  # V57AP (iPhone 17) UIKitCore -[UIDictationController postNotificationName:userInfo:]
+  "dyld_shared_cache_arm64e.01,4c191dc,40030037,00130037",
 ]
 kernel_args = [
   "debug=0x14e",

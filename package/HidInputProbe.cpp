@@ -3,6 +3,7 @@
 // the Built-In / DisplayIntegrated / PrimaryUsagePage(0x0d) / PrimaryUsage(4) digitizer properties
 // expected by iOS 27 backboardd.
 #include <IOKit/IOService.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSSymbol.h>
@@ -17,6 +18,8 @@
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 extern "C" IOService *native_hid_input_allocate(void);
+extern "C" void fuxi_hid_buttons_static_init(void) __asm__("__GLOBAL__sub_I_FuxiHidButtons.cpp");
+extern "C" IOService *fuxi_hid_buttons_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
 
 extern "C" {
@@ -217,6 +220,25 @@ void native_hid_input_probe(void) {
                         if (!touchStarted && touch) {touch->detach(resource); OSSafeReleaseNULL(touch);}
                     }
                 }
+            }
+        }
+        if (native_hid_class_sizes[2] == 0xc8) {
+            if (void *btnHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name)) {
+                fuxi_hid_buttons_static_init();
+                const int btnMeta = OSMetaClass::postModLoad(btnHandle);
+                bool btnStarted = false;
+                if (!btnMeta) {
+                    IOService *platform = IOService::getPlatform();
+                    IOService *buttons = fuxi_hid_buttons_allocate();
+                    bool btnValid = buttons && buttons->metaCast("IOHIDEventService") && buttons->init();
+                    bool btnAttached = btnValid && platform && buttons->attach(platform);
+                    btnStarted = btnAttached && buttons->start(platform);
+                    if (!btnStarted && buttons) {
+                        if (btnAttached) buttons->detach(platform);
+                        OSSafeReleaseNULL(buttons);
+                    }
+                }
+                printf("[fuxi-hid] FuxiHidButtons meta=%d started=%u\n", btnMeta, btnStarted ? 1u : 0u);
             }
         }
         OSSafeReleaseNULL(resource);
