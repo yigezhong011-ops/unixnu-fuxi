@@ -75,7 +75,7 @@ constexpr uint32_t kPeriodBytes = kPeriodFrames * kChannels * 2, kSlots = 8, kBu
 // kLeadFrames: the least lead the plug-in is given (300 ms), so the audio server writes that far ahead. Its IO cycles come up to 157 ms
 // late (i539: write-ahead -734..6738 frames with a 120 ms safety offset), and each late cycle was a gap; a run raises it when the DSP's
 // queue needs more (syncPlayback).
-constexpr uint32_t kInFlight = 4, kLeadFrames = 30 * kPeriodFrames, kKeepMs = 5000;
+constexpr uint32_t kInFlight = 4, kLeadFrames = 15 * kPeriodFrames, kKeepMs = 5000;
 // Capture periods (mono) live in the second half of the DSP buffer; the microphone graphs start in this order and stop in reverse.
 constexpr uint32_t kCapBytes = kPeriodFrames * 2, kCapOffset = 32 * 1024, kCapSlots = 8;
 const uint32_t kMicUp[2] = {AR_SG_MIC, AR_SG_CAPTURE}, kMicDown[2] = {AR_SG_CAPTURE, AR_SG_MIC};
@@ -624,10 +624,27 @@ bool submit(uint64_t n) {
         volatile int16_t *vdst = dst;
         const int16_t *src1 = gAudio.out + at * kChannels;
         const size_t n1 = head * kChannels;
-        for (size_t i = 0; i < n1; ++i) vdst[i] = src1[i];
-        if (head < kPeriodFrames) {
-            const size_t n2 = (kPeriodFrames - head) * kChannels;
-            for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = gAudio.out[i];
+        uint32_t vm = 1000u;
+        if (!gAudio.tone && gAudio.ctl) {
+            const ShengAudioDiag *dg = reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET);
+            vm = dg->volume_milli;
+            if (vm > 1000u) vm = 1000u;
+        }
+        if (vm >= 1000u) {
+            for (size_t i = 0; i < n1; ++i) vdst[i] = src1[i];
+            if (head < kPeriodFrames) {
+                const size_t n2 = (kPeriodFrames - head) * kChannels;
+                for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = gAudio.out[i];
+            }
+        } else if (vm == 0u) {
+            for (size_t i = 0; i < kPeriodFrames * kChannels; ++i) vdst[i] = 0;
+        } else {
+            const int32_t gain = (int32_t)vm;
+            for (size_t i = 0; i < n1; ++i) vdst[i] = (int16_t)(((int32_t)src1[i] * gain) / 1000);
+            if (head < kPeriodFrames) {
+                const size_t n2 = (kPeriodFrames - head) * kChannels;
+                for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = (int16_t)(((int32_t)gAudio.out[i] * gain) / 1000);
+            }
         }
         __asm__ volatile("dsb sy" ::: "memory");
     }
@@ -1296,7 +1313,7 @@ void audioLogThread(void *, wait_result_t) {
 }  // namespace
 
 extern "C" void sheng_audio_probe(void) {
-    unsigned mode = 3; // 1=serve + 2=750Hz boot hardware speaker test tone
+    unsigned mode = 1; // 1=serve (silent boot; pass sheng-audio=3 for 750Hz hardware test tone)
     (void)PE_parse_boot_argn("sheng-audio", &mode, sizeof mode);
     if (!mode || mode > 15 || native_audio_stats[0]) return;
     gAudio.mode = mode;

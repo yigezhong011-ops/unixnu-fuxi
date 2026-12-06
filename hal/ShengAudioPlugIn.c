@@ -153,7 +153,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
     if (gControl) {
         ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
         diag->loads += 1;
-        diag->volume_milli = (UInt32)(gVolume * 1000.0f);
+        diag->volume_milli = (UInt32)(gain() * 1000.0f + 0.5f);
     }
     return 0;
 }
@@ -203,6 +203,11 @@ static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a
     if (o == kMute4 && a->mSelector == kAudioBooleanControlPropertyValue) {
         if (size < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
         gOutMute = *(const UInt32 *)data ? 1 : 0;
+        if (gControl) {
+            ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
+            diag->volume_milli = (UInt32)(gain() * 1000.0f + 0.5f);
+            diag->volume_sets += 1;
+        }
         gHost->PropertiesChanged(gHost, kMute4, 1, a);
         return 0;
     }
@@ -213,7 +218,7 @@ static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a
         gVolume = v < 0 ? 0 : v > 1 ? 1 : v;
         if (gControl) {
             ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
-            diag->volume_milli = (UInt32)(gVolume * 1000.0f);
+            diag->volume_milli = (UInt32)(gain() * 1000.0f + 0.5f);
             diag->volume_sets += 1;
         }
         AudioObjectPropertyAddress changed[2] = {{kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
@@ -958,7 +963,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         diag->writes += 1;
         const Float32 *src = main;
         uint64_t t = (uint64_t)info->mOutputTime.mSampleTime;
-        const Float32 g = gain();
+        const Float32 g = 1.0f; // real-time volume applied in AudioProbe 10ms submit()
         Float32 peak = 0;
         for (UInt32 i = 0; i < kOutCh * frames; ++i) {const Float32 v = fabsf(src[i]); if (v > peak) peak = v;}
         const UInt32 p = (UInt32)(fminf(peak, 1.0f) * 32767.0f);
