@@ -375,24 +375,16 @@ def main():
 
     qbt_dir = (DEVICE.parent / 'QcaBluetooth').resolve()
     require((qbt_dir / 'include/qbt.h').is_file(), f'missing {qbt_dir}/include/qbt.h (QcaBluetooth)')
-    run([sys.executable, str(qbt_dir / 'tools/prepare-linux.py')])
     soc_dir = ROOT / 'kits/Sm8550Platform'
-    bt_inc = [*touch_inc, '-I' + str(qbt_dir / 'include'), '-I' + str(qbt_dir / 'src'),
-              '-I' + str(qbt_dir / 'shim'), '-I' + str(qbt_dir / 'out/linux'),
-              '-I' + str(soc_dir), '-I' + str(ROOT / 'kits/ArmSmmu4K'), '-Wno-error', '-w']
-    for src_p in (
-        qbt_dir / 'src/qbt_core.c',
-        qbt_dir / 'src/qbt_linux.c',
-        qbt_dir / 'src/qbt_geni.c',
-        qbt_dir / 'src/qbt_transport.c',
-        qbt_dir / 'out/linux/btqca.c',
-        soc_dir / 'Sm8550GeniUart.c',
-        soc_dir / 'Sm8550Gcc.c',
-        soc_dir / 'Sm8550QupDma.c',
-    ):
-        dst = OUT / (src_p.stem + '.bt.o')
-        compile_from_record(c_rec, src_p, dst, extra=bt_inc, is_cpp=False)
-        s3_objs.append(dst)
+    bt_inc = [*touch_inc, '-I' + str(qbt_dir / 'include'), '-I' + str(soc_dir),
+              '-I' + str(ROOT / 'kits/ArmSmmu4K'), '-Os', '-Wno-error', '-w']
+    bt_c_out = subprocess.check_output([
+        sys.executable, str(DEVICE / 'scripts/build-qca-bluetooth.py'),
+        str(qbt_dir), str(OUT / 'qca-bluetooth'), '--tree', str(ROOT),
+    ], timeout=3600, text=True)
+    for line in bt_c_out.splitlines():
+        if line.startswith('OBJ '):
+            s3_objs.append(Path(line.split(' ', 1)[1].strip()))
     bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
     dst_btfw = OUT / 'BluetoothFirmware.bt.o'
     compile_from_record(bsd_rec, pkg / 'BluetoothFirmware.c', dst_btfw, extra=bt_inc, is_cpp=False)
