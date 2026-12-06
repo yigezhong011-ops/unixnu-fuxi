@@ -1069,15 +1069,39 @@ def main():
                     bt_added += 1
             for prefix, rel_dir in bt_report.get('directories', {}).items():
                 _append_tree(prefix, bt_out / rel_dir)
-            bthal_dir = bt_os_root / 'System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver'
-            if bthal_dir.is_dir():
-                _append_tree('audio/BTAudioHALPlugin.driver', bthal_dir)
             struct.pack_into('<IIQ', cur, 8, cur_count + bt_added, cur_res, len(cur))
             candidate_addon.write_bytes(cur)
-            print(f'PASS: appended QcaBluetooth runtime + firmware + BTAudioHALPlugin ({bt_added} files) into NGPUADD2 ({len(cur)} bytes)')
+            print(f'PASS: appended QcaBluetooth runtime + firmware ({bt_added} files) into NGPUADD2 ({len(cur)} bytes)')
         hashes = mod.addon_hashes(candidate_addon, work / 'addon')
         if not hashes:
             raise SystemExit('No verified executable CDHashes extracted from GPU addon')
+        if args.bluetooth:
+            bthal_dir = bt_os_root / 'System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver'
+            if bthal_dir.is_dir():
+                cur = bytearray(candidate_addon.read_bytes())
+                cur_count, cur_res, cur_total = struct.unpack_from('<IIQ', cur, 8)
+                assert cur[:8] == b'NGPUADD2' and cur_total == len(cur)
+                hal_added = 0
+                for fp in sorted(bthal_dir.rglob('*')):
+                    if not fp.is_file():
+                        continue
+                    rel = 'audio/BTAudioHALPlugin.driver/' + fp.relative_to(bthal_dir).as_posix()
+                    raw_b = fp.read_bytes()
+                    packed_b = zlib.compress(raw_b, 6)
+                    st_mode = fp.stat().st_mode & 0o777
+                    mode_b = 0o755 if (st_mode & 0o111) else 0o644
+                    name_b = rel.encode('utf-8') + b'\x00'
+                    rec = bytearray()
+                    rec.extend(struct.pack('<IIQQ', len(name_b), mode_b, len(raw_b), len(packed_b)))
+                    rec.extend(name_b)
+                    rec.extend(b'\x00' * ((-len(name_b)) & 7))
+                    rec.extend(packed_b)
+                    rec.extend(b'\x00' * ((-len(packed_b)) & 7))
+                    cur.extend(rec)
+                    hal_added += 1
+                struct.pack_into('<IIQ', cur, 8, cur_count + hal_added, cur_res, len(cur))
+                candidate_addon.write_bytes(cur)
+                print(f'PASS: appended Apple-signed BTAudioHALPlugin.driver ({hal_added} files) after owner-trust scan ({len(cur)} bytes)')
         candidate_trust = work / 'owner-trust.bundle'
         subprocess.run(
             [sys.executable, str(unixnu / 'scripts/trust-append-module.py'), str(apple_trust), str(candidate_trust), *hashes],
