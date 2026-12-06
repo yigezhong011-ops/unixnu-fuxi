@@ -150,7 +150,7 @@ def compile_from_record(rec, src, dst, extra=(), is_cpp=True):
         elif not value.startswith('-W'):
             cmd.append(value)
         i += 1
-    cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
+    cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
     if is_cpp:
         cmd += ['-Wno-c99-designator', '-Wno-reorder-init-list',
                 '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']
@@ -385,10 +385,6 @@ def main():
     for line in bt_c_out.splitlines():
         if line.startswith('OBJ '):
             s3_objs.append(Path(line.split(' ', 1)[1].strip()))
-    bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
-    dst_btfw = OUT / 'BluetoothFirmware.bt.o'
-    compile_from_record(bsd_rec, pkg / 'BluetoothFirmware.c', dst_btfw, extra=bt_inc, is_cpp=False)
-    s3_objs.append(dst_btfw)
     dst_bt = OUT / 'FuxiBluetooth.bt.o'
     compile_from_record(cxx_rec, pkg / 'FuxiBluetooth.cpp', dst_bt, extra=bt_inc, is_cpp=True)
     s3_objs.append(dst_bt)
