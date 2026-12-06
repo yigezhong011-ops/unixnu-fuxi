@@ -385,10 +385,10 @@ def main():
     for line in bt_c_out.splitlines():
         if line.startswith('OBJ '):
             s3_objs.append(Path(line.split(' ', 1)[1].strip()))
-    dst_bt = OUT / 'FuxiBluetooth.bt.o'
-    compile_from_record(cxx_rec, pkg / 'FuxiBluetooth.cpp', dst_bt, extra=bt_inc, is_cpp=True)
+    dst_bt = OUT / 'BluetoothProbe.bt.o'
+    compile_from_record(cxx_rec, pkg / 'BluetoothProbe.cpp', dst_bt, extra=bt_inc, is_cpp=True)
     s3_objs.append(dst_bt)
-    print(f'Built QcaBluetooth + FuxiBluetooth.cpp ({qbt_dir})')
+    print(f'Built QcaBluetooth + BluetoothProbe.cpp ({qbt_dir})')
 
     archive = OUT / 'libFuxiTouchHid.a'
     archive.unlink(missing_ok=True)
