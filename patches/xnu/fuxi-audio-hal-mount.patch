@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c	2026-12-05 19:00:00
 +++ b/bsd/kern/kern_exec.c	2026-12-05 19:00:00
-@@ -8684,6 +8684,29 @@
+@@ -8684,6 +8684,28 @@
  	    wifi_bin_point, sizeof(wifi_bin_point), "/usr/libexec/launchd_cache_loader",
  	    "/usr/libexec/unixnu-wpa_supplicant", &wifi_bin_stage, &wifi_bin_status);
  	printf("wifi: service executable mount stage %d status %d\n", wifi_bin_stage, wifi_bin_status);
