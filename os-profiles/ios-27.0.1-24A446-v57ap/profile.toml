@@ -37,7 +37,7 @@ reviewed_fixture = ".github/fuxi/fileset-fuxi-24A446-symbols.json"
 "kernel" = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
 "slide" = "-0x1000000"
 "kernelcache_sha256" = "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3"
-"roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily"]
+"roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily", "com.apple.driver.FairPlayIOKit", "com.apple.iokit.IOUSBDeviceFamily", "com.apple.driver.AppleUSBXDCI", "com.apple.driver.AppleUSBDeviceMux"]
 
 [adt.root.string]
 "model" = "iPhone18,3"
@@ -68,11 +68,24 @@ amfi-only-platform-code = 1
 "artwork-device-idiom" = "phone"
 
 [adt.product.u32]
-"artwork-device-subtype" = 2622
+"artwork-device-subtype" = 2436   # fuxi round 60: 1080x2400 @3x laid out as the 375x812 pt (2436) iPhone geometry (Mrioosts e27f9ab)
 "artwork-scale-factor" = 3
 
 [adt.product.bytes]
 "product-id" = "17af4e7fd5db10aeff272d7e6f43e9e8cb96c1ad"
+
+# fuxi round 47: /product/audio acoustic-id, MobileGestalt's AcousticID. VirtualAudio reads its tuning directory from it
+# (/System/Library/Audio/Tunings/AID<n>/VAD/graph_configurations.plist); without it the answer is 0, AID0 does not exist and the
+# plug-in stays "not initialized yet" (round 45/46; the iOS 17 port's make-fuxi-adt.py found the same). The 24A446 OS volume carries
+# only AID8023.
+[adt.product.audio.u32]
+"acoustic-id" = 8023
+
+# fuxi round 94: /product/haptics so MobileGestalt answers DeviceSupportsHaptics=true and CoreHaptics/VirtualAudio routes to Actuator.
+[adt.product.haptics.u32]
+"closed-loop" = 1
+"supports-3rd-party-haptics" = 1
+"power-control-features" = 2
 
 [payload.adt]
 "chip_id" = "8150"

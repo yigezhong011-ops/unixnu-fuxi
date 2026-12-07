@@ -1,10 +1,10 @@
-﻿Scope kern.hv_vmm_present per process with boot-arg vmm-hide.
+Scope kern.hv_vmm_present per process with boot-arg vmm-hide (fuxi iOS 27).
 
 AMFI reads /defaults/vmm-present directly from the device tree, whereas userspace
-daemons read kern.hv_vmm_present through sysctl_vmm_present(). Allowing vmm-hide
-to return 0 for named daemons (matched against the 32-byte proc_best_name) lets
-adid, fairplayd, fairplaydeviceidentityd and akd take the physical FairPlayIOKit
-and Anisette paths without disturbing AMFI, watchdogd or WindowServer.
+daemons read kern.hv_vmm_present through sysctl_vmm_present(). Returning 0 for
+Apple ID / FairPlay daemons (default: adid,fairplayd,fairplayd.H2,fairplaydeviceidentityd,akd,
+overridable via boot-arg vmm-hide=...) lets them take physical FairPlayIOKit and
+Anisette paths without disturbing AMFI or other services.
 
 diff --git a/bsd/kern/hvg_sysctl.c b/bsd/kern/hvg_sysctl.c
 index fb0b67c..aeae540 100644
@@ -22,12 +22,13 @@ index fb0b67c..aeae540 100644
  #include <stdbool.h>
  
  /* Translate hypercall error code to syscall error code */
-@@ -132,6 +134,31 @@ sysctl_get_bootsessionuuid(__unused struct sysctl_oid *oidp,
+@@ -132,6 +134,32 @@ sysctl_get_bootsessionuuid(__unused struct sysctl_oid *oidp,
  	return SYSCTL_OUT(req, &uuid, sizeof(uuid));
  }
  
 +extern const char *proc_best_name(proc_t p);
 +volatile uint32_t native_vmm_hide_hits = 0;
++static const char native_vmm_hide_default[] = "adid,fairplayd,fairplayd.H2,fairplaydeviceidentityd,akd,absd,Preferences,AppStore,appstored,itunesstored,storekitd,amsaccountsd,appleaccountd";
 +
 +static bool
 +native_vmm_present_hidden_in_list(const char *list, const char *pname)
@@ -54,26 +55,23 @@ index fb0b67c..aeae540 100644
  static int
  sysctl_vmm_present(__unused struct sysctl_oid *oidp,
      __unused void *arg1, __unused int arg2, struct sysctl_req *req)
-@@ -147,6 +174,41 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
+@@ -147,6 +175,38 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
  #endif
  
  	vmm_present = !!vmm_present;
 +	if (vmm_present != 0 && req != NULL && req->p != NULL) {
 +		static char vmm_hide[256];
-+		static int vmm_hide_state; /* 0 unread, 1 reading, 2 absent, 3 present */
++		static int vmm_hide_state; /* 0 unread, 1 reading, 2 default, 3 boot-arg */
 +		int state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE);
-+		const char *active_list = NULL;
++		const char *active_list = native_vmm_hide_default;
 +		char fallback[256];
 +		if (state < 2) {
 +			int expected = 0;
 +			if (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,
 +			    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 +				bool has_arg = PE_parse_boot_arg_str("vmm-hide", vmm_hide, sizeof(vmm_hide));
-+				if (!has_arg) {
-+					strlcpy(vmm_hide, "adid,fairplayd,fairplaydeviceidentityd,akd", sizeof(vmm_hide));
-+				}
 +				vmm_hide[sizeof(vmm_hide) - 1] = '\0';
-+				state = 3;
++				state = has_arg ? 3 : 2;
 +				__atomic_store_n(&vmm_hide_state, state, __ATOMIC_RELEASE);
 +			} else if (expected < 2) {
 +				if (PE_parse_boot_arg_str("vmm-hide", fallback, sizeof(fallback))) {
@@ -96,4 +94,3 @@ index fb0b67c..aeae540 100644
  	return SYSCTL_OUT(req, &vmm_present, sizeof(vmm_present));
  }
  
-

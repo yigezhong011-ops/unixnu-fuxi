@@ -101,33 +101,34 @@ SHIP_MODE = "FALSE"
 
 [payload]
 volume = "FUXIESP"
-size_mib = 168
+size_mib = 192
 loader = "firmware"
 title = "UniXNU"
 panic_screen = true
 text_fixups = [
+  # fuxi round 61: VirtualAudio (24A446) fails the built-in speaker route with "HAL Speaker Protection is missing" because this board has
+  # no closed-loop speaker protection (no Thiele-Small data, no AOP). The check result's branch to the failure is removed in the three
+  # routing handlers: Playback (0x1460b4 tbz w19 -> nop), PlaybackAndRecord (0x10e6e4 tbnz x0,#32 -> b +0xc0), Broadcast (0x35ae74 tbz w0 -> nop).
+  "VirtualAudio,1460b4,73170036,1f2003d5",
+  "VirtualAudio,10e6e4,000600b7,30000014",
+  "VirtualAudio,35ae74,c0010036,1f2003d5",
+  # round 67: with the speaker on Device_Speaker_Aspen, VirtualAudio's own speaker-protection audit calls std::terminate when a VAD is
+  # routed to the speaker without protection (audiomxd crash loop, stuck Apple logo). Its branch to that path (0x173350 cbnz) is removed.
+  "VirtualAudio,173350,801d0035,1f2003d5",
+  # round 62: with the check skipped, Playback then demands HAL-owned read-only volume (kHardwareOnlyReadOnly, the HAL speaker protection's
+  # volume mode) and throws a precondition failure; that comparison's branch to the throw (0x1464e0 b.ne) is removed too.
+  # merged from Mrioosts/UniXNU-fuxi (549ed16, f11809b): the keyboard's dictation availability notification loop
+  # (100% CPU / 1 GB on every keyboard open). UIKitCore -[UIKeyboardInputModeController isDictationLanguageEnabled:]: tbnz -> b.
+  "dyld_shared_cache_arm64e.01,4c8e65c,17010037,08000014",
+  # -[UIDictationController init]: take Apple's !isDictationAvailable early return-nil path.
+  "dyld_shared_cache_arm64e.01,4702038,c0120034,96000014",
+  # -[UIDictationController postNotificationName:userInfo:]: return before re-entering the dock controller / search bar.
+  "dyld_shared_cache_arm64e.01,4c191dc,40030037,00130037",
   # V57AP (iPhone 17) QuartzCore -[CASecureIndicatorLayer _copyRenderLayer:layerFlags:commitFlags:]
   # (VA 0x18456f058, dyld_shared_cache_arm64e.01+0x416f058): change b.ne +0x44 (21020054) to
   # unconditional b +0x44 (11000014) so SpringBoard skips Apple Exclave/SIL indicator-name
   # validation instead of raising CASecureIndicatorLayerInvalidName.
   "dyld_shared_cache_arm64e.01,416f058,21020054,11000014",
-  # V57AP (iPhone 17) UIKitCore -[UIKeyboardInputModeController isDictationLanguageEnabled:]
-  # (VA 0x18508e65c, dyld_shared_cache_arm64e.01+0x4c8e65c): change tbnz w23, #0, +0x20 (17010037)
-  # to unconditional b +0x20 (08000014) so querying dictation language state never triggers
-  # recursive write-on-read kbd preference broadcasts.
-  "dyld_shared_cache_arm64e.01,4c8e65c,17010037,08000014",
-  # V57AP (iPhone 17) UIKitCore -[UIDictationController init]
-  # (VA 0x184b02038, dyld_shared_cache_arm64e.01+0x4702038): change cbz w0, +0x258 (c0120034)
-  # to unconditional b +0x258 (96000014) to take Apple's existing !isDictationAvailable early
-  # return-nil path (avoids spawning _UIDictationTelephonyMonitor against disabled CommCenter,
-  # localspeechrecognition/AFDictationConnection, and the UIKeyboardDictationAvailabilityDidChangeNotification
-  # storm that locks SpringBoard/Spotlight/Preferences/SearchBar main threads when the keyboard opens).
-  "dyld_shared_cache_arm64e.01,4702038,c0120034,96000014",
-  # V57AP (iPhone 17) UIKitCore -[UIDictationController postNotificationName:userInfo:]
-  # (VA 0x1850191dc, dyld_shared_cache_arm64e.01+0x4c191dc): change tbnz w0, #0, +0x68 (40030037)
-  # to tbnz w0, #0, +0x260 (00130037) so UIKeyboardDictationAvailabilityDidChangeNotification
-  # returns cleanly instead of re-entering UISystemKeyboardDockController/_UISearchBarVisualProviderIOS.
-  "dyld_shared_cache_arm64e.01,4c191dc,40030037,00130037",
 ]
 kernel_args = [
   "debug=0x14e",
@@ -184,12 +185,12 @@ kernel_args = [
   "backlight=1",
   "wifi=5",
   "wifi-aj=1",
-  "bluetooth=1",
   "touch-hid=1",
   "thermal=1",
   # thermal-ms=200 dropped: same as ThermalProbe.cpp default, keeps the command line under 1000 bytes
   "cpufreq=4",
   "cpufreq-boost=1",
+  "bluetooth=1",
 ]
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 
@@ -220,12 +221,11 @@ packed_data_ramdisk = true
 persistent_data = true
 
 [userdata]
-# Dedicated 140 GiB "unixnu" GPT partition (sda33, 4096-byte LBAs) carved at the
-# tail of LUN 0 (124331008 sectors) on 512 GB Xiaomi 13 (fuxi) for ~15.5 GiB
-# read-only root + 119 GiB (127.78 GB -> 128 GB in Settings) persistent APFS Data
-# + 1 GiB log reserve, keeping Android's userdata (sda32, 3110976..87630591) separate.
-first_lba = 87630592
-last_lba = 124331002
+# Local change (256 GB fuxi, no "unixnu" partition): root image and persistent Data go to Android's userdata
+# partition (fastboot partition-size:userdata 0x3804BBB000, 4096-byte LBAs); first_lba from the 512 GB layout, only
+# the capacity is checked by the userdata step.
+first_lba = 3110976
+last_lba = 61850618
 lba_bytes = 4096
 
 [adt.chosen.u32]
@@ -247,8 +247,8 @@ model = "V57AP"
 
 [adt.product.u32]
 "thin-bezel" = 1
-# Match 1080x2400 @3x (360x800 pt) closely with iPhone 375x812 @3x (2436) layout geometry
-# instead of V57AP's 402x874 (2622), keeping 1:1 native pixel scanout without cramped widgets/SpringBoard.
+# merged from Mrioosts/UniXNU-fuxi (e27f9ab): lay out 1080x2400 @3x (360x800 pt) as the iPhone 375x812 pt (2436) geometry instead of
+# V57AP's 402x874 pt (2622), so the status bar, widgets and SpringBoard are not squeezed; scanout stays 1:1.
 "artwork-device-subtype" = 2436
 
 [adt.buttons.string]

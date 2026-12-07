@@ -122,6 +122,18 @@ int main(void)
         char *(*formatted)(void *) = ls ? (char *(*)(void *))dlsym(ls, "os_log_copy_formatted_message") : NULL;
         printf("FXLOG start: LoggingSupport %d stream %d resume %d format %d file %d processes %u\n", ls != NULL, forPid != NULL,
                resume != NULL, formatted != NULL, gFile != NULL, gProcessCount);
+        {   // fuxi round 79: MobileGestalt identity + activation answers for Apple ID / FairPlay / system-app networking diagnosis
+            void *mg = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW);
+            CFTypeRef (*copyAnswer)(CFStringRef) = mg ? (CFTypeRef (*)(CFStringRef))dlsym(mg, "MGCopyAnswer") : NULL;
+            NSArray *keys = @[@"ProductType", @"HWModelStr", @"DeviceClass", @"UniqueChipID", @"DieId",
+                              @"SerialNumber", @"MLBSerialNumber", @"UniqueDeviceID", @"ActivationState",
+                              @"WifiAddress", @"RegionCode", @"ProductVersion", @"BuildVersion"];
+            for (NSString *key in keys) {
+                CFTypeRef v = copyAnswer ? copyAnswer((__bridge CFStringRef)key) : NULL;
+                printf("FXLOG mg %s = %s\n", key.UTF8String, v ? [[(__bridge id)v description] UTF8String] : "(null)");
+                if (v) CFRelease(v);
+            }
+        }
         if (!forPid || !resume || !formatted) {sleep(3600); return 1;}
         static double windowStart;
         static unsigned windowLines, dropped, layoutA, layoutB, seen, kept;
@@ -152,7 +164,7 @@ int main(void)
             name = name ? name + 1 : path;
             const double at = now() - started;
             if (gFile && gFileBytes < kFileCap) {
-                const int n = fprintf(gFile, "%9.3f %s[%d] %.400s\n", at, name, entry->pid, text);
+                const int n = fprintf(gFile, "%9.3f %s[%d] %.600s\n", at, name, entry->pid, text);
                 if (n > 0) gFileBytes += (size_t)n;
                 fflush(gFile);
             }
@@ -163,9 +175,21 @@ int main(void)
                 windowStart = t; windowLines = 0; dropped = 0;
             }
             const bool important = urgent(text);
-            if (windowLines < 25 || (important && windowLines < 40)) {
+            // round 79: prioritize FairPlay, Anisette, AuthKit, TLS/trust, activation, and system-app network errors
+            const bool netfp = strstr(text, "FairPlay") || strstr(text, "fairplay") || strstr(text, "Anisette") || strstr(text, "anisette") ||
+                               strstr(text, "ADI") || strstr(text, "adi") || strstr(text, "vmm") || strstr(text, "AES") ||
+                               strstr(text, "AKAppleID") || strstr(text, "AuthKit") || strstr(text, "grandslam") || strstr(text, "gsa") ||
+                               strstr(text, "nsurl") || strstr(text, "CFNetwork") || strstr(text, "nw_") || strstr(text, "NECP") ||
+                               strstr(text, "necp") || strstr(text, "TLS") || strstr(text, "SSL") || strstr(text, "trust") ||
+                               strstr(text, "keychain") || strstr(text, "Keychain") || strstr(text, "keybag") || strstr(text, "AKS") ||
+                               strstr(text, "activation") || strstr(text, "Activation") || strstr(text, "xpc") || strstr(text, "mach") ||
+                               strstr(text, "JSCodeExecution") || strstr(text, "PresenterError") || strstr(text, "LoginAndUpdateAccount") ||
+                               strstr(text, "Absinthe") || strstr(text, "AppleAccount");
+            const bool noise = strstr(text, "PERF: [") || strstr(text, "MediaSafetyNet");
+            if (noise) {free(text); return true;}
+            if ((netfp && windowLines < 35) || windowLines < 20 || (important && windowLines < 45)) {
                 ++windowLines;
-                printf("FXLOG %9.3f %s[%d] %.240s\n", at, name, entry->pid, text);
+                printf("FXLOG %9.3f %s[%d] %.600s\n", at, name, entry->pid, text);
             } else ++dropped;
             free(text);
             return true;

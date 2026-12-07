@@ -41,7 +41,7 @@ index 0c9cfd9..dd49fc8 100644
 +{
 +	uint64_t deadline;
 +
-+	clock_interval_to_deadline(5, NSEC_PER_MSEC, &deadline);
++	clock_interval_to_deadline(20, NSEC_PER_MSEC, &deadline);
 +	if (assert_wait_deadline((event_t)&qcom_usb_worker_state,
 +	    THREAD_UNINT, deadline) == THREAD_WAITING) {
 +		thread_block(THREAD_CONTINUE_NULL);
@@ -192,7 +192,7 @@ index 0c9cfd9..dd49fc8 100644
 +		goto stopped;
 +	}
 +	__atomic_store_n(&qcom_usb_worker_state, 2u, __ATOMIC_RELEASE);
-+	printf("QCOM USB WORKER active cpu=%d period_ms=5 buffer=%llu\n",
++	printf("QCOM USB WORKER active cpu=%d period_ms=20 buffer=%llu\n",
 +	    cpu_number(), (unsigned long long)status.buffer_capacity);
 +	if (PE_parse_boot_argn("qcom-usb-ctl", &control_enabled, sizeof(control_enabled)) &&
 +	    control_enabled == 1) {

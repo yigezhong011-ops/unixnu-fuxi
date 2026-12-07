@@ -189,7 +189,7 @@ jobs:
             --os "${{ inputs.os }}" \
             --os-launchd-plist "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/xpc/os-launchd.plist" \
             --bluetooth \
-            --qca-bluetooth ../QcaBluetooth \
+            --qca-bluetooth drivers/QcaBluetooth \
             --os-bt-dir "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-bt" \
             "${extra[@]}"
       - name: check rust metal bridge output

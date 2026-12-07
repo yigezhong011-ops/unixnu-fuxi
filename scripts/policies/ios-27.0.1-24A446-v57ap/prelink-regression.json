@@ -15,6 +15,9 @@
     "com.apple.driver.ApplePMGR": {
       "0xfffffe000ad56f44": 1
     },
+    "com.apple.driver.FairPlayIOKit": {
+      "0xfffffe000ac90ee8": 1
+    },
     "com.apple.security.AppleImage4": {
       "0xfffffe000b43664c": 1
     },

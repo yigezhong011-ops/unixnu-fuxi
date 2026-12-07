@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// fuxi (Xiaomi 13, SM8550), from UniXNU-sheng package/AdspProbe.cpp (docs/zh/porting/power.md section 3), 2026-11-12. The SoC side is
-// the same as sheng; fuxi's own: the adspslpi carveout is 0x6080000 bytes (stock devicetree and fuxiPkg MemoryMapLib.c, reserved there),
-// the firmware comes only from the modem partition (no VFS path in this kernel build), and a log thread prints "fuxi adsp:" rows.
-// The audio DSP (ADSP, LPASS) of the sheng board: boot argument sheng-adsp=1 surveys what the boot stages left (SMEM partition and items,
-// the DSP's SMP2P state, the AOSS mailbox, the RSC, the command database) and writes nothing; sheng-adsp=2 starts the DSP and brings up
+// The audio DSP (ADSP, LPASS) of the sheng board: boot argument adsp=1 surveys what the boot stages left (SMEM partition and items,
+// the DSP's SMP2P state, the AOSS mailbox, the RSC, the command database) and writes nothing; adsp=2 starts the DSP and brings up
 // GLINK so the battery manager (PMIC GLINK) and the audio services (GPR) can talk to it.
 //
 // Devicetree facts: remoteproc@6800000 (qcom,sm8550-adsp-pas), PAS id 1 for adsp.mbn in adspslpi 0x9ea00000 + 0x4680000 and id 36 for
@@ -22,10 +19,12 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <kern/thread.h>
+#include <string.h>
 #include <sys/errno.h>
 #include <pexpert/pexpert.h>
 extern "C" {
 #include "QcomGlink.h"
+#include "QcomQrtr.h"
 #include "QcomMdt.h"
 #include "QcomQmp.h"
 #include "QcomRpmh.h"
@@ -39,13 +38,13 @@ int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
 void sheng_fw_close(void *handle);
 }
 
-extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
-extern "C" void fuxi_modem_ipcc(uint32_t id);   // ModemProbe.cpp (fuxi 2026-11-18)
+extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 // [0] stage (see Stage; negative: the step that failed), [1] last error, [2] IPCC interrupts, [3] the DSP's slave-kernel bits (-1 no
 // item), [4] items (bit 0 SMP2P in 443, 1 out 429, 2 GLINK 478, 3 479, 4 480, 8 our partition, 9 global partition), [5] QMP state | AOSS
 // link bits << 8, [6] RSC DRV id, [7] adsp.mbn KiB, [8] ms from the start call to "ready", [9] GLINK messages in, [10] out, [11] channels
 // up (bit per client) | version agreed << 14 | link broken << 15, [12] channel opens nobody serves, [13] last SCM x0, [14] its x1,
 // [15] votes: lcx index | lmx index << 8 | RSC done interrupts << 16
+extern "C" const QcomQrtr *fuxi_qrtr(void);
 extern "C" {volatile int32_t native_adsp_stats[16]; char native_adsp_text[96];}
 
 namespace {
@@ -55,12 +54,12 @@ enum Stage {
 };
 constexpr uint64_t kSmem = 0x81d00000, kSmemSize = 0x200000, kMutex = 0x1f40000 + 3 * 0x1000, kIpcc = 0x408000, kAoss = 0xc300000;
 constexpr uint64_t kRscDrv = 0x17a20000, kRscTcs = 0xd00, kCmdDb = 0x81c60000, kCmdDbSize = 0x20000;
-constexpr uint64_t kAdspBase = 0x9ea00000, kAdspSize = 0x4680000, kDtbBase = 0x9e980000, kDtbSize = 0x80000;
+constexpr uint64_t kAdspBase = 0x9ea00000, kAdspSize = 0x6080000, kDtbBase = 0x9e980000, kDtbSize = 0x80000;
 constexpr uint32_t kPasAdsp = 1, kPasDtb = 36, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423;
 constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480, kGlinkFifo = 0x4000;
 constexpr uint32_t kSpiIpcc = 229, kSpiRsc = 5;
 constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
-constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16, kEvQmpRequest = 32;
+constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16;
 constexpr unsigned kClients = 4, kQueue = 8;
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
@@ -74,8 +73,8 @@ bool mapWindow(Window &w, uint64_t base, uint64_t size, IOOptionBits cache = kIO
 void unmap(Window &w) {if (w.map) w.map->release(); w = {};}
 uint32_t rd(const Window &w, uint64_t at) {return *reinterpret_cast<volatile uint32_t *>(w.va + at);}
 void wr(const Window &w, uint64_t at, uint32_t value) {*reinterpret_cast<volatile uint32_t *>(w.va + at) = value; __asm__ volatile("dsb sy" ::: "memory");}
-void fail(int step, int error) {native_adsp_stats[1] = error; native_adsp_stats[0] = -step; printf("fuxi adsp FAIL: step=%d err=%d scm=%d/%d slave=%#x qmp=%#x text=\"%s\"\n", step, error, (int)native_adsp_stats[13], (int)native_adsp_stats[14], (unsigned)native_adsp_stats[3], (unsigned)native_adsp_stats[5], native_adsp_text);}
-void stage(int value) {const int prev = native_adsp_stats[0]; native_adsp_stats[0] = value; if (value != prev) printf("fuxi adsp step: stage=%d slave=%#x items=%#x qmp=%#x drv=%#x\n", value, (unsigned)native_adsp_stats[3], (unsigned)native_adsp_stats[4], (unsigned)native_adsp_stats[5], (unsigned)native_adsp_stats[6]);}
+void fail(int step, int error) {native_adsp_stats[1] = error; native_adsp_stats[0] = -step;}
+void stage(int value) {native_adsp_stats[0] = value;}
 void note(const char *prefix, const char *text) {
     size_t at = 0;
     for (; prefix[at] && at < sizeof native_adsp_text - 1; ++at) native_adsp_text[at] = prefix[at];
@@ -89,9 +88,7 @@ QcomSmemPartition gPart;
 QcomSmp2p gP2p;
 int gStopEntry = -1;
 QcomQmp gQmp;
-// fuxi 2026-11-19: on the heap (several KiB of __bss): see FuxiCpuFreqLog.cpp gCpu. Allocated in sheng_adsp_probe before any thread.
-QcomGlink *gGlinkHeap;
-#define gGlink (*gGlinkHeap)
+QcomGlink gGlink;
 bool gGlinkStarted;
 QcomRscLayout gLayout;
 uint32_t gRscIrqBits;
@@ -132,17 +129,14 @@ void ipccIrq(void *) {
         if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= kEvSmp2p;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
-        else if ((id >> 16) == 2 && fuxi_modem_ipcc) fuxi_modem_ipcc(id);   // fuxi 2026-11-18: MPSS doorbells go to ModemProbe.cpp
     }
     native_adsp_stats[2] = native_adsp_stats[2] + 1;
     if (bits) wake(bits);
 }
 void rscIrq(void *) {
-    const uint32_t raw = rd(gRsc, kRscTcs + gLayout.irq_status);
-    if (!raw) return;
-    wr(gRsc, kRscTcs + gLayout.irq_clear, raw);
-    const uint32_t status = raw & gRscIrqBits;
+    const uint32_t status = rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits;
     if (!status) return;
+    wr(gRsc, kRscTcs + gLayout.irq_clear, status);
     __atomic_fetch_or(&gRscDone, status, __ATOMIC_RELEASE);
     native_adsp_stats[15] = native_adsp_stats[15] + (1 << 16);
     wake(kEvRsc);
@@ -201,7 +195,7 @@ void readCrashReason() {
     if (n) note("crash: ", text);
 }
 
-// ---- the survey (sheng-adsp=1 and the first step of 2): reads only ----
+// ---- the survey (adsp=1 and the first step of 2): reads only ----
 void survey() {
     int32_t bits = 0;
     if (!qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_APPS, kRemotePid, &gPart)) {
@@ -279,8 +273,7 @@ ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64
             __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
                              :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
             result = {(int64_t)x0, x1};
-            if ((int64_t)x0 != QCOM_SCM_INTERRUPTED || ++resumes > 5000) break;
-            if ((resumes & 63u) == 0) IOSleep(1);
+            if ((int64_t)x0 != QCOM_SCM_INTERRUPTED || ++resumes > 100000) break;
             function = QCOM_SCM_INTERRUPTED;  // resume the interrupted call in its session
             session = x6;
         }
@@ -322,6 +315,37 @@ int openImage(Image &image, const char *path) {
     rc = qcom_mdt_parse(&image.mdt, image.size, fileRead, image.file);
     return rc ? 1000 - rc : 0;
 }
+// fuxi round 31: which part of the carveout stalls a CPU access, and whether before or after the PAS calls. Each access runs on its own
+// thread; one that has not finished within 300 ms is reported stuck (its thread stays stuck, its CPU busy).
+unsigned gAdspMode;
+struct MemTry {volatile uint8_t *va; bool write; volatile uint32_t done;};
+void memTryThread(void *arg, wait_result_t) {
+    MemTry *t = static_cast<MemTry *>(arg);
+    if (t->write) *reinterpret_cast<volatile uint64_t *>(t->va) = 0; else (void)*reinterpret_cast<volatile uint64_t *>(t->va);
+    __atomic_store_n(&t->done, 1u, __ATOMIC_RELEASE);
+}
+void memProbe(const char *tag) {
+    // round 32: the load counter stopped at 0x9f029000 (not 0x9f002000); the addresses around it, through a 4 KiB window and
+    // through the whole carveout mapping the load uses
+    static const uint64_t at[] = {0x9f028ff8, 0x9f029000, 0x9f029ff8, 0x9f02a000, 0x9f030000, 0x9f040000, 0x9f100000, 0xa0000000};
+    static Window whole = {};
+    if (!whole.va && !mapWindow(whole, kAdspBase, kAdspSize, kIOMapWriteCombineCache)) printf("[fuxi-adsp] mem whole map failed\n");
+    for (int big = 0; big < 2; ++big)
+    for (uint64_t a : at) for (int w = 0; w < 2; ++w) {
+        Window win = {};
+        if (!big && !mapWindow(win, a & ~0xfffull, 0x1000, kIOMapWriteCombineCache)) {printf("[fuxi-adsp] mem %s %#llx map failed\n", tag, (unsigned long long)a); break;}
+        if (big && !whole.va) break;
+        MemTry *t = static_cast<MemTry *>(IOMalloc(sizeof(MemTry)));
+        t->va = big ? whole.va + (a - kAdspBase) : win.va + (a & 0xfff); t->write = w; t->done = 0;
+        thread_t th = nullptr;
+        if (kernel_thread_start(memTryThread, t, &th) == KERN_SUCCESS) thread_deallocate(th);
+        IOSleep(300);
+        const bool ok = __atomic_load_n(&t->done, __ATOMIC_ACQUIRE) != 0;
+        printf("[fuxi-adsp] mem %s %s %#llx %s %s\n", tag, big ? "whole" : "4k", (unsigned long long)a, w ? "write" : "read", ok ? "ok" : "STUCK");
+        if (ok) {IOFree(t, sizeof(MemTry)); if (!big) unmap(win);}   // a stuck access keeps its mapping and record
+        if (!ok) break;   // no write after a stuck read
+    }
+}
 // init_image with the metadata in physically contiguous memory, then the memory setup of a relocatable image.
 int authenticateHeader(Image &image, uint32_t pas, uint64_t base) {
     const uint64_t bytes = qcom_mdt_metadata_size(&image.mdt);
@@ -332,71 +356,71 @@ int authenticateHeader(Image &image, uint32_t pas, uint64_t base) {
     if (qcom_mdt_metadata(&image.mdt, fileRead, image.file, va, bytes)) return -5;
     cleanToPoc(va, bytes);
     const uint64_t phys = image.meta->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
-    const uint64_t span = qcom_mdt_span(&image.mdt);
-    printf("fuxi adsp auth: pas=%u bytes=%llu phys=%#llx base=%#llx span=%#llx reloc=%d\n", pas, (unsigned long long)bytes, (unsigned long long)phys, (unsigned long long)base, (unsigned long long)span, (int)image.mdt.relocatable);
+    {char t[48]; snprintf(t, sizeof t, "pas %u init meta %llu", pas, (unsigned long long)bytes); note("probe: ", t);}
     if (!scmOk(scm(QCOM_SCM_PAS_INIT_IMAGE, qcom_scm_args(2, QCOM_SCM_VAL, QCOM_SCM_RW, 0), pas, phys, 0))) return -1;
-    printf("fuxi adsp auth: pas=%u init_image OK\n", pas);
     if (image.mdt.relocatable &&
-        !scmOk(scm(QCOM_SCM_PAS_MEM_SETUP, qcom_scm_args(3, 0, 0, 0), pas, base, span)))
+        !scmOk(scm(QCOM_SCM_PAS_MEM_SETUP, qcom_scm_args(3, 0, 0, 0), pas, base, qcom_mdt_span(&image.mdt))))
         return -2;
-    printf("fuxi adsp auth: pas=%u mem_setup OK\n", pas);
+    {char t[48]; snprintf(t, sizeof t, "pas %u header ok", pas); note("probe: ", t);}
     return 0;
 }
+uint64_t gLoadBegan;
 int loadSegments(Image &image, uint64_t base, uint64_t size) {
-    printf("fuxi adsp load: base=%#llx size=%#llx segs=%u\n", (unsigned long long)base, (unsigned long long)size, image.mdt.count);
+    if (!gLoadBegan) gLoadBegan = mach_absolute_time();
     Window region = {};
-    if (!mapWindow(region, base, size, kIOMapWriteCombineCache)) {
-        printf("fuxi adsp load: mapWindow FAILED\n");
-        return -12;
-    }
+    if (!mapWindow(region, base, size, kIOMapWriteCombineCache)) return -12;
     constexpr size_t kChunk = 256 * 1024;
     uint8_t *bounce = static_cast<uint8_t *>(IOMallocData(kChunk));
     int rc = bounce ? 0 : -12;
-    printf("fuxi adsp load: mapped va=%p bounce=%p\n", (const void *)region.va, (const void *)bounce);
-    bool loggedFirst = false;
     for (unsigned i = 0; !rc && i < image.mdt.count; ++i) {
         const QcomMdtSegment &s = image.mdt.segment[i];
         uint64_t at = 0;
         if (!s.load) continue;
         if (qcom_mdt_place(&image.mdt, i, base, size, &at)) {rc = -7; break;}
+        {char t[64]; snprintf(t, sizeof t, "seg %u/%u at %#llx %lluKiB", i, image.mdt.count, (unsigned long long)at,
+                              (unsigned long long)(s.file_size >> 10)); note("probe: ", t);}
         uint8_t *to = const_cast<uint8_t *>(region.va) + at;
-        if (i == 2) printf("fuxi adsp load: seg 3 start off=%#llx fsz=%llu msz=%llu at=%#llx\n",
-                           (unsigned long long)s.file_offset, (unsigned long long)s.file_size,
-                           (unsigned long long)s.memory_size, (unsigned long long)at);
         for (uint64_t done = 0; !rc && done < s.file_size;) {
             const size_t n = s.file_size - done < kChunk ? (size_t)(s.file_size - done) : kChunk;
-            if (!loggedFirst) printf("fuxi adsp load: first read seg=%u off=%#llx n=%zu at=%#llx\n", i, (unsigned long long)(s.file_offset + done), n, (unsigned long long)at);
+            const bool first = true;   // round 22: every chunk (round 21 stopped inside segment 2)
+            if (first) {char t[64]; snprintf(t, sizeof t, "seg %u/%u read @%#llx+%#llx", i, image.mdt.count, (unsigned long long)s.file_offset, (unsigned long long)done); note("probe: ", t);}
             if (sheng_fw_read(image.file, s.file_offset + done, bounce, n)) {rc = -5; break;}
-            if (!loggedFirst) printf("fuxi adsp load: first read OK, wc-copy\n");
-            volatile uint8_t *dst8 = to + done;
-            const uint8_t *src8 = bounce;
-            size_t rem = n;
-            while (rem && (((uintptr_t)dst8 & 7u) || ((uintptr_t)src8 & 7u))) { *dst8++ = *src8++; --rem; }
-            volatile uint64_t *dst64 = reinterpret_cast<volatile uint64_t *>(dst8);
-            const uint64_t *src64 = reinterpret_cast<const uint64_t *>(src8);
-            while (rem >= 8) { *dst64++ = *src64++; rem -= 8; }
-            dst8 = reinterpret_cast<volatile uint8_t *>(dst64);
-            src8 = reinterpret_cast<const uint8_t *>(src64);
-            while (rem--) *dst8++ = *src8++;
-            if (!loggedFirst) { printf("fuxi adsp load: first wc-copy OK\n"); loggedFirst = true; }
+            if (first) {char t[64]; snprintf(t, sizeof t, "seg %u/%u write %#llx", i, image.mdt.count, (unsigned long long)(base + at + done)); note("probe: ", t);}
+            // fuxi round 24: 4 KiB at a time, the address in a counter the log thread prints (where a stall stops), and one console
+            // row per chunk with the milliseconds since the load began (the same address each run: the memory is protected)
+            // fuxi round 35: 8 bytes at a time with the offset in the counter (memcpy stalled the CPU inside the 4 KiB at 0x9f029000
+            // while single accesses there passed)
+            {
+                volatile uint8_t *d = to + done; const uint8_t *src = bounce;
+                size_t k = 0;
+                // round 36: segment 16 starts at 0x9fa7206c; an 8-byte store there is unaligned, which this mapping does not take
+                for (; k < n && ((uintptr_t)(d + k) & 7); ++k) d[k] = src[k];
+                for (; k + 8 <= n; k += 8) {
+                    if (!(k & 0xff)) native_adsp_stats[9] = (int32_t)(base + at + done + k - kAdspBase);
+                    uint64_t v; memcpy(&v, src + k, 8);
+                    *reinterpret_cast<volatile uint64_t *>(d + k) = v;
+                }
+                for (; k < n; ++k) d[k] = src[k];
+            }
+            {uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - gLoadBegan, &ns);
+             printf("[fuxi-adsp] load seg %u +%#llx at %#llx %llu ms\n", i, (unsigned long long)done, (unsigned long long)(base + at + done),
+                    (unsigned long long)(ns / 1000000));}
+            if (first) {char t[64]; snprintf(t, sizeof t, "seg %u/%u copied +%#llx", i, image.mdt.count, (unsigned long long)(done + n)); note("probe: ", t);}
             done += n;
         }
         if (!rc && s.memory_size > s.file_size) {
+            // fuxi round 21: not bzero (DC ZVA, which a device/write-combine mapping does not take: round 20 stopped here)
+            {char t[64]; snprintf(t, sizeof t, "seg %u/%u zero %lluKiB", i, image.mdt.count, (unsigned long long)((s.memory_size - s.file_size) >> 10)); note("probe: ", t);}
             volatile uint8_t *z = to + s.file_size;
-            size_t rem = (size_t)(s.memory_size - s.file_size);
-            while (rem && ((uintptr_t)z & 7u)) { *z++ = 0; --rem; }
-            volatile uint64_t *z64 = reinterpret_cast<volatile uint64_t *>(z);
-            while (rem >= 8) { *z64++ = 0; rem -= 8; }
-            z = reinterpret_cast<volatile uint8_t *>(z64);
-            while (rem--) *z++ = 0;
+            uint64_t left = s.memory_size - s.file_size;
+            for (; left && ((uintptr_t)z & 7); --left) *z++ = 0;
+            for (; left >= 8; left -= 8, z += 8) *reinterpret_cast<volatile uint64_t *>(z) = 0;
+            for (; left; --left) *z++ = 0;
         }
-        if (i < 5 || (i & 7u) == 0 || i + 1 == image.mdt.count)
-            printf("fuxi adsp load: seg %u/%u size=%llu rc=%d\n", i + 1, image.mdt.count, (unsigned long long)s.file_size, rc);
     }
     __asm__ volatile("dsb sy" ::: "memory");
     if (bounce) IOFreeData(bounce, kChunk);
     unmap(region);
-    printf("fuxi adsp load: done rc=%d\n", rc);
     return rc;
 }
 
@@ -439,21 +463,8 @@ void serviceGlink() {
     if (gGlink.version_agreed && native_adsp_stats[0] >= StReady && native_adsp_stats[0] < StGlink) stage(StGlink);
     if (up && native_adsp_stats[0] >= StGlink) stage(StChannel);
 }
-// fuxi 2026-11-18: one AOSS message on behalf of ModemProbe.cpp (this thread owns the mailbox). State: 0 idle, 1 queued, 2 sent,
-// 3 answered, negative failed.
-char gQmpRequest[96];
-volatile int gQmpRequestState;
-void serviceQmpRequest() {
-    if (gQmpRequestState == 1) {
-        if (gQmp.state != QcomQmpOpen) {gQmpRequestState = -19; thread_wakeup((event_t)&gQmpRequestState); return;}
-        qcom_qmp_send(&gQmp, gQmpRequest);
-        gQmpRequestState = 2;
-    }
-    if (gQmpRequestState == 2 && qcom_qmp_step(&gQmp) == QcomQmpOpen) {gQmpRequestState = 3; thread_wakeup((event_t)&gQmpRequestState);}
-}
 void service(uint32_t bits) {
     if (bits & kEvAop) qcom_qmp_step(&gQmp);
-    if ((bits & (kEvAop | kEvQmpRequest)) && gQmpRequestState > 0) serviceQmpRequest();
     if (bits & (kEvSmp2p | kEvGlink)) serviceSmp2p();
     if (bits & (kEvGlink | kEvSend)) {applyClients(); serviceGlink();}
 }
@@ -546,7 +557,7 @@ bool attachIrqs() {
     return true;
 }
 
-// The firmware comes from the device's own firmware partition ("modem:", read in place) or, with sheng-adsp-fw=DIR, from DIR/adsp.mbn
+// The firmware comes from the device's own firmware partition ("modem:", read in place) or, with adsp-fw=DIR, from DIR/adsp.mbn
 // and DIR/adsp_dtb.mbn on a mounted volume. Without the argument the partition is tried first, then the two directories files may be
 // installed in. The UFS driver and the Data volume may not be up when this thread starts: a few tries with growing pauses (about two
 // minutes in all), not a poll. source gets the source that opened ("modem:" or a directory).
@@ -561,8 +572,8 @@ int openPair(Image &dtb, Image &adsp, const char *source, char *path, size_t siz
 }
 int openFirmware(Image &dtb, Image &adsp, char *path, size_t size, const char *chosen) {
     static const uint32_t pauses[] = {1, 2, 4, 8, 16, 30, 30, 30};
-    const char *sources[1] = {"modem:"};   // fuxi: the firmware partition only
-    const unsigned count = 1;
+    const char *sources[3] = {"modem:", "/private/var/firmware/qcom/sm8550/sheng", "/private/var/ngpu/fw"};
+    const unsigned count = chosen ? 1 : 3;
     if (chosen) sources[0] = chosen;
     int rc = 0;
     for (unsigned i = 0;; ++i) {
@@ -586,7 +597,7 @@ void shutdownDsp(bool dtb, bool adsp) {
 
 bool start() {
     char dir[80] = "";
-    const bool chosen = PE_parse_boot_argn("sheng-adsp-fw", dir, sizeof dir) && dir[0];
+    const bool chosen = PE_parse_boot_argn("adsp-fw", dir, sizeof dir) && dir[0];
     char path[112];
     Image &dtb = gDtbImage, &adsp = gAdspImage;
     int rc = openFirmware(dtb, adsp, path, sizeof path, chosen ? dir : nullptr);
@@ -633,6 +644,12 @@ bool start() {
         fail(StDtb, rc); vote(0, 0); release(dtb); release(adsp); return false;
     }
     stage(StDtb);
+    if (gAdspMode == 3) {
+        rc = authenticateHeader(adsp, kPasAdsp, kAdspBase);
+        printf("[fuxi-adsp] mem probe: adsp header rc %d\n", rc);
+        memProbe("after-setup");
+        shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
+    }
     if ((rc = authenticateHeader(adsp, kPasAdsp, kAdspBase)) || (rc = loadSegments(adsp, kAdspBase, kAdspSize))) {
         fail(StLoaded, rc); shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
     }
@@ -676,9 +693,12 @@ bool startGlink() {
 }
 
 void adspThread(void *, wait_result_t) {
-    thread_set_thread_name(current_thread(), "sheng-adsp");
-    unsigned mode = 2;
-    PE_parse_boot_argn("sheng-adsp", &mode, sizeof mode);
+    thread_set_thread_name(current_thread(), "adsp");
+    unsigned mode = 0;
+    if (!PE_parse_boot_argn("adsp", &mode, sizeof mode)) mode = 2;   // fuxi round 33: load again (with thread names in fuxi-top)
+    // fuxi round 22: the load waits until touch is up (~45 s); in round 21 a stalled load left the touch controller unstarted
+    gAdspMode = mode;
+    if (mode >= 2) {note("probe: ", "waiting 60 s"); IOSleep(60000);}
     if (!mapWindow(gSmemW, kSmem, kSmemSize) || !mapWindow(gMutex, kMutex, 0x1000) || !mapWindow(gIpcc, kIpcc, 0x1000) ||
         !mapWindow(gAoss, kAoss, 0x1000) || !mapWindow(gRsc, kRscDrv, 0x10000)) {
         fail(StMapped, -12);
@@ -689,6 +709,7 @@ void adspThread(void *, wait_result_t) {
     stage(StMapped);
     survey();
     stage(StSurveyed);
+    if (mode == 3) memProbe("before");
     if (mode < 2 || !start() || !startGlink()) return;
     // From here on the thread only answers doorbells and client sends; with nothing pending it sleeps without a deadline, except while
     // a send waits for an intent or FIFO room (then it looks again every second).
@@ -724,23 +745,6 @@ extern "C" ShengAdspChannel *sheng_adsp_channel(const char *name, uint32_t inten
     return c;
 }
 
-// fuxi 2026-11-18: ModemProbe.cpp's AOSS load_state message; waits up to timeout_ms for the answer. 0 answered.
-extern "C" int fuxi_adsp_qmp_request(const char *message, uint32_t timeout_ms) {
-    if (!message || gQmpRequestState > 0 && gQmpRequestState < 3) return -16;
-    strlcpy(gQmpRequest, message, sizeof gQmpRequest);
-    gQmpRequestState = 1;
-    wake(kEvQmpRequest);
-    for (uint32_t waited = 0; waited < timeout_ms; waited += 50) {
-        if (gQmpRequestState == 3 || gQmpRequestState < 0) break;
-        IOSleep(50);
-        if (gQmpRequestState == 2) wake(kEvQmpRequest);   // the answer is read by stepping the mailbox
-    }
-    const int state = gQmpRequestState;
-    if (state != 3) {gQmpRequestState = 0; return state < 0 ? state : -60;}
-    gQmpRequestState = 0;
-    return 0;
-}
-
 extern "C" int sheng_adsp_send(ShengAdspChannel *c, const void *data, uint32_t length) {
     if (!c || !data || !length) return -2;
     if (length > SHENG_ADSP_MAX_MESSAGE) return -1;
@@ -755,48 +759,51 @@ extern "C" int sheng_adsp_send(ShengAdspChannel *c, const void *data, uint32_t l
     return 0;
 }
 
-extern "C" {extern volatile int32_t native_qrtr_stats[16]; extern char native_qrtr_text[96];}
-namespace {
-// fuxi: prints the stats whenever they change (every 250 ms for the first 3 minutes, then every 5 s).
-void adspLogThread(void *, wait_result_t) {
+// fuxi: this board has no sheng log reader; the ADSP, router and battery state go to the serial console whenever a value changes
+// (every 500 ms for 3 minutes, then every 10 s; one row every 2 minutes regardless).
+extern "C" {extern volatile int32_t native_qrtr_stats[16]; extern char native_qrtr_text[96];
+            extern volatile int32_t native_battery_stats[16]; extern volatile int32_t native_battery_raw[10];}
+static void fuxiAdspLog(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "fuxi-adsp-log");
-    int32_t last[16] = {}, lastQ[16] = {}, lastA[8] = {};
-    char lastText[96] = "", lastQText[96] = "";
+    int32_t last[16] = {}, lastQ[16] = {}, lastB[16] = {}, lastR[10] = {};
+    char lastText[96] = "";
     for (unsigned tick = 0;; ++tick) {
-        IOSleep(tick < 720 ? 250 : 5000);
-        int32_t s[16], q[16], a[8];
-        for (unsigned i = 0; i < 16; ++i) {s[i] = native_adsp_stats[i]; q[i] = native_qrtr_stats[i];}
-        for (unsigned i = 0; i < 8; ++i) a[i] = native_adsp_audio[i];
-        // [9]/[10] (GLINK message counts) and [2] (doorbells) move all the time: they alone do not make a row
-        bool changed = strncmp(lastText, native_adsp_text, sizeof lastText) || strncmp(lastQText, native_qrtr_text, sizeof lastQText);
-        for (unsigned i = 0; i < 16; ++i) if (i != 2 && i != 9 && i != 10 && s[i] != last[i]) changed = true;
-        for (unsigned i = 0; i < 16; ++i) if (i != 1 && i != 2 && i != 4 && q[i] != lastQ[i]) changed = true;
-        if (!changed && (tick % 240) != 0) continue;
-        memcpy(last, s, sizeof last); memcpy(lastQ, q, sizeof lastQ); memcpy(lastA, a, sizeof lastA);
-        strlcpy(lastText, native_adsp_text, sizeof lastText); strlcpy(lastQText, native_qrtr_text, sizeof lastQText);
-        printf("fuxi adsp: stage %d err %d irq %d slave %#x items %#x qmp %#x drv %#x fw %dKiB ready %dms glink in %d out %d ch %#x unk %d scm %d/%d votes %#x \"%s\"\n",
-              s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], native_adsp_text);
-        printf("fuxi qrtr: stage %d in %d data %d bad %d out %d refused %d loc %d/%d node %d svcs %d up %d down %d unrouted %d \"%s\"\n",
-              q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], native_qrtr_text);
-        // remote opens answered when their channel registered later, and the last open nobody had registered (the name list above holds 96 bytes)
-        char lastUnknown[QCOM_GLINK_NAME];
-        memcpy(lastUnknown, (const void *)gGlink.last_unknown, sizeof lastUnknown);
-        lastUnknown[sizeof lastUnknown - 1] = 0;
-        printf("fuxi glink: replayed %u last unknown \"%s\" clients %u\n", gGlink.replayed, lastUnknown, gClientCount);
+        IOSleep(tick < 360 ? 500 : 10000);
+        int32_t a[16], q[16], b[16], r[10];
+        for (unsigned i = 0; i < 16; ++i) {a[i] = native_adsp_stats[i]; q[i] = native_qrtr_stats[i]; b[i] = native_battery_stats[i];}
+        for (unsigned i = 0; i < 10; ++i) r[i] = native_battery_raw[i];
+        bool changed = strncmp(lastText, native_adsp_text, sizeof lastText) != 0 || memcmp(lastR, r, sizeof r) != 0;
+        for (unsigned i = 0; i < 16; ++i) if ((i != 2 && i != 9 && i != 10 && a[i] != last[i]) || (i > 4 && q[i] != lastQ[i]) ||
+                                              (i < 14 && b[i] != lastB[i])) changed = true;
+        if (!changed && tick % (tick < 360 ? 240 : 12)) continue;
+        memcpy(last, a, sizeof a); memcpy(lastQ, q, sizeof q); memcpy(lastB, b, sizeof b); memcpy(lastR, r, sizeof r);
+        strlcpy(lastText, native_adsp_text, sizeof lastText);
+        printf("[fuxi-adsp] st %d err %d irq %d slave %#x items %#x qmp %#x drv %#x fw %dKiB ready %dms in %d out %d ch %#x unk %d scm %d/%d votes %#x \"%.80s\"\n",
+               a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], native_adsp_text);
+        printf("[fuxi-qrtr] st %d in %d data %d bad %d out %d refused %d loc %d/%d node %d svcs %d up %d down %d unrouted %d \"%.60s\"\n",
+               q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], native_qrtr_text);
+        if (const QcomQrtr *fq = fuxi_qrtr()) {
+            printf("[fuxi-adsp-svc] unk \"%s\" | types %#x lookups", gGlink.unknown_names, fq->other_types);
+            for (unsigned k = 0; k < fq->lookup_count; ++k) printf(" %x:%x", fq->lookups[k] >> 8, fq->lookups[k] & 0xff);
+            printf(" | remote");
+            for (unsigned k = 0; k < fq->remote_count; ++k) printf(" %x:%x@%u", fq->remote[k].service, fq->remote[k].instance, fq->remote[k].node);
+            printf("\n");
+        }
+        printf("[fuxi-battery] st %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d | raw %d %d %d %d %d %d %d valid %#x %d %d\n",
+               b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+               r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]);
     }
 }
-}  // namespace
 
 extern "C" void sheng_adsp_probe(void) {
-    unsigned mode = 2;
-    (void)PE_parse_boot_argn("sheng-adsp", &mode, sizeof mode);
+    unsigned mode = 0;
+    if (!PE_parse_boot_argn("adsp", &mode, sizeof mode)) mode = 2;   // fuxi round 33: load
     if (!mode || native_adsp_stats[0]) return;
     gClientLock = IOLockAlloc();
-    gGlinkHeap = static_cast<QcomGlink *>(IOMallocZeroData(sizeof(QcomGlink)));
-    if (!gGlinkHeap) {fail(StMapped, -12); return;}
     if (gClientLock && mode >= 2) sheng_qrtr_start();  // the router link registers before the DSP can open it
     thread_t thread = nullptr;
     if (!gClientLock || kernel_thread_start(adspThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
     thread_deallocate(thread);
-    if (kernel_thread_start(adspLogThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    thread_t logThread = nullptr;
+    if (kernel_thread_start(fuxiAdspLog, nullptr, &logThread) == KERN_SUCCESS) thread_deallocate(logThread);
 }

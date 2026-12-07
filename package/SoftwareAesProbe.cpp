@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Registers the software AES-CBC provider (UniXNU drivers/SoftwareAES, NativeAES, an IOAESAccelerator of the original
+// macOS: registers the software AES-CBC provider (UniXNU drivers/SoftwareAES, NativeAES, an IOAESAccelerator of the original
 // IOCryptoAcceleratorFamily). AppleImage4 starts on the device tree's "defaults" node and, in kmod_expert_finalize, waits for an
-// IOAESAccelerator service without a limit while it holds its expert lock (24A446). Without an AES provider, "defaults" never
-// finishes matching, IOKit never goes quiet, configd's InterfaceNamer stays blocked in IOKitWaitQuiet, and Settings (Preferences)
-// freezes in __wait_for_IOKit_to_quiesce on its main thread.
+// IOAESAccelerator service without a limit while it holds its expert lock (26C5035r and 24A446 alike). This board has no AES engine node
+// (an Apple SoC's AppleS8000AES matches "aes,s8000"), so the wait never ended: "defaults" never finished matching, IOKit never went quiet,
+// and the network configuration, the TimeSync clock manager and through it WindowServer waited on that (macOS run29/run30). NativeAES
+// registers itself after its known-answer test passes; it serves software keys only and refuses hardware key selectors.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSMetaClass.h>
@@ -20,14 +21,13 @@ namespace {
 void fail(int step)
 {
     sheng_software_aes_state = -step;
-    printf("fuxi-aes: SoftwareAES not started (%d)\n", -step);
     IOLog("SoftwareAES: not started (%d)\n", -step);
     thread_terminate(current_thread());
 }
 
 void worker(void *, wait_result_t)
 {
-    // The family has no personality on this board; loading it registers the parent class before NativeAES registers.
+    // The family has no personality on this board; loading it makes the parent class before NativeAES registers.
     const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOCryptoAcceleratorFamily");
     if (loaded != kOSReturnSuccess && loaded != kOSKextReturnStartStopError) fail(1);
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
@@ -37,19 +37,19 @@ void worker(void *, wait_result_t)
     OSObject *object = OSMetaClass::allocClassWithName("NativeAES");
     IOService *aes = OSDynamicCast(IOService, object);
     IOService *parent = IOService::getResourceService();
-    if (!aes || !parent || !aes->init()) { OSSafeReleaseNULL(object); fail(4); }
-    if (!aes->attach(parent)) { aes->release(); fail(5); }
+    if (!aes || !parent || !aes->init()) {OSSafeReleaseNULL(object); fail(4);}
+    if (!aes->attach(parent)) {aes->release(); fail(5);}
     // NativeAES::start runs the NIST known-answer tests and registers the service only when they pass.
-    if (!aes->start(parent)) { aes->detach(parent); aes->release(); fail(6); }
+    if (!aes->start(parent)) {aes->detach(parent); aes->release(); fail(6);}
     aes->release();
     sheng_software_aes_state = 1;
-    printf("fuxi-aes: IOAESAccelerator registered\n");
     IOLog("SoftwareAES: IOAESAccelerator registered\n");
     thread_terminate(current_thread());
 }
 
 }  // namespace
 
+// The board entry (LegacyDisplayProbe.cpp's late probes), macOS only.
 extern "C" void sheng_software_aes_probe(void)
 {
     thread_t thread = nullptr;

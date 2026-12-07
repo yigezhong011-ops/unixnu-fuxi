@@ -49,6 +49,37 @@
 #include "CpuFreqSnapshot.h"
 #include "QcomRpmh.h"
 #include "ThermalProbe.h"
+extern "C" {   // round 70: VideoProbe.cpp / VtHost.cpp / VideoToolboxProbe.cpp, weak so the probe builds without them
+extern volatile int32_t native_video_stats[24] __attribute__((weak_import));
+extern char native_video_text[128] __attribute__((weak_import));
+extern char native_video_fw_error[6][200] __attribute__((weak_import));
+extern volatile uint32_t native_video_fw_errors __attribute__((weak_import));
+// round 80: SoftwareAES / FairPlay / AKS / vmm-hide probe counters
+extern volatile uint32_t native_aes_registered;
+extern volatile uint32_t native_aes_kat_status;
+extern volatile uint32_t native_aes_completed;
+extern volatile uint32_t native_aes_fairplay_key_uses;
+extern volatile uint32_t native_aes_nonce_key_uses;
+extern volatile uint32_t native_aes_unsupported_key;
+extern volatile uint32_t native_aes_last_unsupported_selector;
+extern volatile uint32_t native_vmm_hide_hits;
+extern volatile uint32_t native_aks_opens;
+extern volatile uint32_t native_aks_calls;
+extern volatile int sheng_watchdog_policy_status;
+extern volatile int native_vtpv_stats[4] __attribute__((weak_import));
+struct vt_paravirt_record_v { uint32_t seq, pid, length, surface_count, type, flags; uint64_t request; uint8_t uuid[16]; uint32_t surfaces[5], reserved; uint8_t payload[64]; };
+extern struct vt_paravirt_record_v vt_paravirt_log[32] __attribute__((weak_import));
+extern volatile uint32_t vt_paravirt_sent __attribute__((weak_import)), vt_paravirt_dropped __attribute__((weak_import)),
+    vt_paravirt_hostless __attribute__((weak_import)), vt_paravirt_notify_calls __attribute__((weak_import)), vt_paravirt_notify_result __attribute__((weak_import));
+extern volatile uint32_t vt_host_sessions __attribute__((weak_import)), vt_host_frames_in __attribute__((weak_import)),
+    vt_host_frames_out __attribute__((weak_import)), vt_host_errors __attribute__((weak_import)), vt_host_error_stage __attribute__((weak_import));
+extern volatile int32_t vt_host_error_value __attribute__((weak_import));
+extern char vt_host_trace[64][112] __attribute__((weak_import));
+extern volatile uint32_t vt_host_trace_count __attribute__((weak_import));
+extern volatile uint32_t vt_paravirt_stage __attribute__((weak_import)), vt_paravirt_opens __attribute__((weak_import)),
+    vt_paravirt_messages __attribute__((weak_import)), vt_paravirt_refused __attribute__((weak_import)),
+    vt_paravirt_closes __attribute__((weak_import)), vt_paravirt_buffer_fail __attribute__((weak_import));
+}
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -79,6 +110,9 @@ extern volatile int32_t native_thermal_now[8];
 extern volatile uint32_t native_thermal_lmh[3][8];
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 uint64_t sheng_cpu_idle_mach(int cpu);
+unsigned armcpu_stats_row(unsigned index, char *row, unsigned size);
+extern volatile uint32_t armcpu_ipi_matrix[8][8], armcpu_core_sgi[8], armcpu_core_timer[8], armcpu_timer_gap[8][5], armcpu_timer_next[8][6];
+extern "C" volatile uint64_t armcpu_ipi_bt[64][7], armcpu_ipi_ref, armcpu_timer_early[8];
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
@@ -724,7 +758,8 @@ void governorThread(void *, wait_result_t) {
     uint64_t memDownNs = 0;
     bool fastPoll = false;
     for (;;) {
-        IOSleep(fastPoll ? 8 : 16);
+        const bool dispSleep = !__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE);
+        IOSleep(dispSleep ? 100 : (fastPoll ? 8 : 16));
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
@@ -902,8 +937,22 @@ void governorThread(void *, wait_result_t) {
                 native_cpufreq_ramp[d * 3 + 2] = fullVote[d] ? (uint32_t)(fullState[d] * 100 / fullVote[d]) : 0;
                 full[d] = late[d] = 0; fullVote[d] = fullState[d] = 0;
             }
-            ++loggedWindows;
-            if (loggedWindows <= 12 || (loggedWindows <= 120 && loggedWindows % 6 == 0)) {
+            if (++loggedWindows <= 12 || loggedWindows % 3 == 0) {
+                if (loggedWindows > 12) {   // fuxi round 39: per-CPU busy and the ArmCpu idle rows (diag=1)
+                    printf("[fuxi-cpubusy]"); for (unsigned c = 0; c < kCpus; ++c) printf(" %u", gSnapshot.cpuBusyPm[c]); printf("\n");
+                    for (unsigned f = 0; f < 8; ++f) {   // round 44: IPIs sent by core f to each core, and taken by f
+                        printf("[fuxi-ipi] from%u", f); for (unsigned t = 0; t < 8; ++t) printf(" %u", armcpu_ipi_matrix[f][t]);
+                        printf(" | taken %u timer %u gap %u/%u/%u/%u/%u\n", armcpu_core_sgi[f], armcpu_core_timer[f], armcpu_timer_gap[f][0], armcpu_timer_gap[f][1], armcpu_timer_gap[f][2], armcpu_timer_gap[f][3], armcpu_timer_gap[f][4]);
+                        printf("[fuxi-tnext] cpu%u %u/%u/%u/%u/%u/%u\n", f, armcpu_timer_next[f][0], armcpu_timer_next[f][1], armcpu_timer_next[f][2], armcpu_timer_next[f][3], armcpu_timer_next[f][4], armcpu_timer_next[f][5]);
+                        printf("[fuxi-tearly] cpu%u %llu\n", f, (unsigned long long)armcpu_timer_early[f]);
+                        if (f == 7) {
+                            printf("[fuxi-ipibt] ref %llx\n", (unsigned long long)armcpu_ipi_ref);
+                            for (unsigned b = 0; b < 64; ++b) if (armcpu_ipi_bt[b][6] > 200)
+                                printf("[fuxi-ipibt] %llu %llx %llx %llx %llx %llx %llx\n", (unsigned long long)armcpu_ipi_bt[b][6], (unsigned long long)armcpu_ipi_bt[b][0], (unsigned long long)armcpu_ipi_bt[b][1], (unsigned long long)armcpu_ipi_bt[b][2], (unsigned long long)armcpu_ipi_bt[b][3], (unsigned long long)armcpu_ipi_bt[b][4], (unsigned long long)armcpu_ipi_bt[b][5]);
+                        }
+                    }
+                    char row[256]; for (unsigned r = 0; r < 20 && armcpu_stats_row(r, row, sizeof row); ++r) printf("[fuxi-armcpu] %s\n", row);
+                }
                 printf("[fuxi-cpufreq] w%u d0=%uMHz(%u%%) d1=%uMHz(%u%%) d2=%uMHz(%u%%) L3=%uMHz memT=%u(s%u) boosts=%u disp=%u temp=%d/%d/%dC\n",
                        loggedWindows,
                        native_cpufreq_gov[1], native_cpufreq_gov[2],
@@ -914,6 +963,40 @@ void governorThread(void *, wait_result_t) {
                        native_thermal_now[0] == kThermalNone ? -1 : native_thermal_now[0] / 1000,
                        native_thermal_now[1] == kThermalNone ? -1 : native_thermal_now[1] / 1000,
                        native_thermal_now[2] == kThermalNone ? -1 : native_thermal_now[2] / 1000);
+                if (&native_video_stats) {   // round 70: VPU / VideoToolbox host state
+                    printf("[fuxi-video] st=%d err=%d fw=%d scm=%x/%x rpmh=%x irq=%d sys=%d vt=%d s=%u in=%u out=%u e=%u es=%u ev=%d %s\n",
+                           native_video_stats[0], native_video_stats[1], native_video_stats[10], native_video_stats[12], native_video_stats[13],
+                           native_video_stats[14], native_video_stats[3], native_video_stats[6], &native_vtpv_stats ? native_vtpv_stats[0] : 9,
+                           &vt_host_sessions ? vt_host_sessions : 0, &vt_host_frames_in ? vt_host_frames_in : 0, &vt_host_frames_out ? vt_host_frames_out : 0,
+                           &vt_host_errors ? vt_host_errors : 0, &vt_host_error_stage ? vt_host_error_stage : 0, &vt_host_error_value ? vt_host_error_value : 0,
+                           &native_video_text ? native_video_text : "");
+                    if (&vt_paravirt_opens)   // round 72: the guest transport: opens, messages from VideoToolbox, refused, closes
+                        printf("[fuxi-vtpv] stage=%u opens=%u msgs=%u refused=%u closes=%u buffail=%u\n", vt_paravirt_stage, vt_paravirt_opens,
+                               vt_paravirt_messages, vt_paravirt_refused, vt_paravirt_closes, vt_paravirt_buffer_fail);
+                    if (&vt_paravirt_log && &vt_paravirt_hostless) {   // round 74: what VideoToolbox asked and what went back
+                        printf("[fuxi-vtpv2] sent=%u dropped=%u hostless=%u notify=%u/%u\n", vt_paravirt_sent, vt_paravirt_dropped,
+                               vt_paravirt_hostless, vt_paravirt_notify_calls, vt_paravirt_notify_result);
+                        const uint32_t n = vt_paravirt_messages;
+                        for (uint32_t i = n > 6 ? n - 6 : 0; i < n; ++i) {
+                            const auto &r = vt_paravirt_log[i % 32];
+                            printf("[fuxi-vtmsg] #%u pid=%u type=%c%c%c%c len=%u flags=%x req=%llu surf=%u\n", r.seq, r.pid,
+                                   (char)(r.type >> 24), (char)(r.type >> 16), (char)(r.type >> 8), (char)r.type, r.length, r.flags,
+                                   (unsigned long long)r.request, r.surface_count);
+                        }
+                    }
+                    if (&vt_host_trace_count && &vt_host_trace) {
+                        static uint32_t shown;
+                        const uint32_t n = vt_host_trace_count;
+                        for (; shown < n; ++shown) if (n - shown <= 64) printf("[fuxi-vt] %s\n", vt_host_trace[shown % 64]);
+                    }
+                    if (&native_video_fw_errors && native_video_fw_errors) printf("[fuxi-vfw] %u %s | %s\n", native_video_fw_errors, native_video_fw_error[0], native_video_fw_error[1]);
+                }
+                printf("[fuxi-fp] aes_reg=%u kat=%u done=%u fp899=%u n8a4=%u unsup=%u last=0x%x vmm_hide=%u aks=%u/%u pol=%d\n",
+                       native_aes_registered, native_aes_kat_status, native_aes_completed,
+                       native_aes_fairplay_key_uses, native_aes_nonce_key_uses,
+                       native_aes_unsupported_key, native_aes_last_unsupported_selector,
+                       native_vmm_hide_hits, native_aks_opens, native_aks_calls,
+                       sheng_watchdog_policy_status);
             }
             winNs = 0;
         }
@@ -1004,7 +1087,7 @@ extern "C" void fuxi_cpufreq_display_power(bool on) {
 
 extern "C" void sheng_cpufreq_probe(void) {
     unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 350, frameMs = 180, framePct = 50, hidBoost = 1;
-    unsigned boostEn = 0, boostMaxC = 72, boostResumeC = 0, memBcmEn = 1;
+    unsigned boostEn = 0, boostMaxC = 75, boostResumeC = 0, memBcmEn = 1;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("cpufreq-min", &minMHz, sizeof(minMHz));

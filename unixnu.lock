@@ -1,8 +1,5 @@
 # Resolved git sources, written by "unixnu fetch". Local sources are never recorded.
 
-[source."Ath12kWifi"]
-commit = "61c3fac122ccfdc54c4adc70eae93c545918928c"
-
 [source."AvailabilityVersions"]
 commit = "149b1777f3e8c2133042d8e188f72e3adf6a7110"
 

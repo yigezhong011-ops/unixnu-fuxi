@@ -25,12 +25,13 @@ jobs:
           repository: Mrioosts/UniXNU
           path: UniXNU
       - name: tools
-        run: brew install blacktop/tap/ipsw
-      - name: inspect VirtualAudio.plugin for V57AP (iOS 27.0.1)
+        run: |
+          brew install blacktop/tap/ipsw
+      - name: locate CASecureIndicatorLayer file offset and init block
         working-directory: UniXNU-fuxi
         run: |
           python3 - <<'PY'
-          import plistlib, re, subprocess, sys, tempfile
+          import plistlib, re, struct, subprocess, sys, tempfile
           from pathlib import Path
 
           root = Path.cwd()
@@ -43,70 +44,80 @@ jobs:
           cli = cli_parser().parse_args(['build', 'kernel', '--os', 'ios-27.0.1-24A446-v57ap', '-D', str(root)])
           ctx = Context(cli)
           src = Ipsw(ctx)
-          os_dmg = src.disk_image('OS')
-          aea = os_dmg.with_suffix(os_dmg.suffix + '.aea')
+          dmg = src.disk_image('Cryptex1,SystemOS')
+          aea = dmg.with_suffix(dmg.suffix + '.aea')
           if aea.is_file() and aea.with_suffix(aea.suffix + '.json').is_file():
               aea.unlink()
 
-          with tempfile.TemporaryDirectory(prefix='fuxi-va-') as td:
+          with tempfile.TemporaryDirectory(prefix='fuxi-off-') as td:
               td = Path(td)
-              mp = td / 'os'
+              mp = td / 'sysos'
               mp.mkdir()
               att = plistlib.loads(subprocess.check_output([
                   'hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-noautofsck',
-                  '-mountpoint', str(mp), '-plist', str(os_dmg),
+                  '-mountpoint', str(mp), '-plist', str(dmg),
               ]))
-              dev = next((e['dev-entry'] for e in att['system-entities']
-                          if re.fullmatch(r'/dev/disk\d+', e.get('dev-entry', ''))),
-                         att['system-entities'][0]['dev-entry'])
+              dev = next((e['dev-entry'] for e in att['system-entities'] if re.fullmatch(r'/dev/disk\d+', e.get('dev-entry', ''))), att['system-entities'][0]['dev-entry'])
               try:
-                  print("=== /System/Library/Audio/Plug-Ins/HAL ===")
-                  hal_dir = mp / 'System/Library/Audio/Plug-Ins/HAL'
-                  if hal_dir.is_dir():
-                      for p in sorted(hal_dir.iterdir()):
-                          print(" ", p.name)
-                  print("=== Find VirtualAudio.plugin ===")
-                  va_bins = list(mp.rglob('VirtualAudio.plugin/VirtualAudio'))
-                  for vb in va_bins:
-                      print("Found:", vb)
-                  if not va_bins:
-                      print("VirtualAudio not in OS dmg!")
-                      sys.exit(0)
-                  vb = va_bins[0]
-                  # Check VAD plists
-                  print("=== VAD graph_configurations.plist files ===")
-                  for gp in sorted(mp.rglob('*graph_configurations*.plist')):
-                      print(" ", gp.relative_to(mp))
-                  # Inspect Mach-O __TEXT vmaddr
-                  ot = subprocess.check_output(['otool', '-l', str(vb)], text=True)
-                  text_vm = 0
-                  for block in ot.split('Load command'):
-                      if 'segname __TEXT' in block:
-                          m = re.search(r'vmaddr 0x([0-9a-fA-F]+)', block)
-                          if m: text_vm = int(m.group(1), 16)
-                          break
-                  print(f"VirtualAudio __TEXT vmaddr = {hex(text_vm)}")
+                  dsc_dir = mp / 'System/Library/Caches/com.apple.dyld'
+                  if not (dsc_dir / 'dyld_shared_cache_arm64e').is_file():
+                      dsc_dir = next(mp.rglob('dyld_shared_cache_arm64e')).parent
 
-                  # Disassemble around 0x395a3c and 0x35dc
-                  for off in (0x395a3c, 0x35dc):
-                      addr = text_vm + off
-                      print(f"\n=== Disasm around offset {hex(off)} (VA {hex(addr)}) ===")
-                      out = subprocess.check_output([
-                          'xcrun', 'llvm-objdump', '--macho', '-d',
-                          f'--start-address={hex(max(text_vm, addr - 0x100))}',
-                          f'--stop-address={hex(addr + 0x40)}',
-                          str(vb)
-                      ], text=True)
-                      print(out)
+                  target_va = 0x18456f058
+                  expected_insn = bytes.fromhex('21020054') # b.ne +0x44 (0x54000221)
 
-                  # Search strings for device UIDs, Codec, AOP, Speaker, Thunderbolt, V57, D73
-                  print("\n=== Key strings in VirtualAudio ===")
-                  st = subprocess.check_output(['strings', '-t', 'x', str(vb)], text=True)
-                  for pat in [r'Codec', r'AOP Audio', r'Thunderbolt', r'Speaker', r'DeviceSupports', r'creating a speaker', r'V57', r'graph_configurations', r'mute', r'dpel', r'cfsz']:
-                      hits = [l for l in st.splitlines() if re.search(pat, l)]
-                      print(f"-- pattern '{pat}': {len(hits)} hits --")
-                      for h in hits[:15]:
-                          print("  ", h[:140])
+                  # Check mapping tables of every subcache file to map target_va -> (filename, file_offset)
+                  for f in sorted(dsc_dir.glob('dyld_shared_cache_arm64e*')):
+                      if f.suffix == '.symbols':
+                          continue
+                      with open(f, 'rb') as fp:
+                          hdr = fp.read(64)
+                          if not hdr.startswith(b'dyld_v1'):
+                              continue
+                          mapping_off, mapping_cnt = struct.unpack_from('<II', hdr, 16)
+                          fp.seek(mapping_off)
+                          for _ in range(mapping_cnt):
+                              addr, size, file_off, max_prot, init_prot = struct.unpack('<QQQII', fp.read(32))
+                              if addr <= target_va < addr + size:
+                                  foff = file_off + (target_va - addr)
+                                  fp.seek(foff - 8)
+                                  around = fp.read(20)
+                                  match = around[8:12] == expected_insn
+                                  print(f'HIT: file={f.name} file_offset={hex(foff)} bytes@+0={around[8:12].hex()} match={match} around={around.hex()}', flush=True)
+                                  print(f'FIXUP_ENTRY: {f.name},{foff:x},21020054,11000014', flush=True)
+
+                  # Also inspect block at 0x1e9009318 (what initializes [0x1e3fd9278])
+                  block_va = 0x1e9009318
+                  for f in sorted(dsc_dir.glob('dyld_shared_cache_arm64e*')):
+                      if f.suffix == '.symbols':
+                          continue
+                      with open(f, 'rb') as fp:
+                          hdr = fp.read(64)
+                          if not hdr.startswith(b'dyld_v1'):
+                              continue
+                          mapping_off, mapping_cnt = struct.unpack_from('<II', hdr, 16)
+                          fp.seek(mapping_off)
+                          for _ in range(mapping_cnt):
+                              addr, size, file_off, max_prot, init_prot = struct.unpack('<QQQII', fp.read(32))
+                              if addr <= block_va < addr + size:
+                                  foff = file_off + (block_va - addr)
+                                  fp.seek(foff)
+                                  blk = fp.read(32)
+                                  isa, flags, res, invoke = struct.unpack('<QIIQ', blk[:24])
+                                  invoke_va = invoke & 0x0000000fffffffff
+                                  print(f'BLOCK @ {hex(block_va)} in {f.name}: raw_invoke={hex(invoke)} stripped={hex(invoke_va)}', flush=True)
+
+                  # Extract QuartzCore and disassemble the block invoke + indicator_id_from_name
+                  out_dir = td / 'extracted'
+                  out_dir.mkdir()
+                  subprocess.run(['ipsw', 'dyld', 'extract', str(dsc_dir / 'dyld_shared_cache_arm64e'), 'QuartzCore', '--output', str(out_dir)], check=True)
+                  qc = next(out_dir.rglob('QuartzCore'))
+                  nm = subprocess.run(['xcrun', 'nm', '-n', str(qc)], text=True, capture_output=True).stdout
+                  for line in nm.splitlines():
+                      if any(k in line for k in ('indicator_id_from_name', 'CASecureIndicatorLayer', 'secure_indicator', 'privacy_indicator')):
+                          print('SYM:', line)
+                  p = subprocess.run(['xcrun', 'objdump', '--disassemble', '--start-address=0x18456fe48', '--stop-address=0x184570050', str(qc)], text=True, capture_output=True)
+                  print('\n=== indicator_id_from_name ===\n' + p.stdout[:6000], flush=True)
               finally:
-                  subprocess.run(['hdiutil', 'detach', '-force', dev], check=False)
+                  subprocess.run(['hdiutil', 'detach', dev], capture_output=True)
           PY

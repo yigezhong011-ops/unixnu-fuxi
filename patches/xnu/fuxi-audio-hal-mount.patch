@@ -1,31 +1,46 @@
 --- a/bsd/kern/kern_exec.c	2026-12-05 19:00:00
 +++ b/bsd/kern/kern_exec.c	2026-12-05 19:00:00
-@@ -8684,6 +8684,28 @@
+@@ -8684,6 +8684,43 @@
  	    wifi_bin_point, sizeof(wifi_bin_point), "/usr/libexec/launchd_cache_loader",
  	    "/usr/libexec/unixnu-wpa_supplicant", &wifi_bin_stage, &wifi_bin_status);
  	printf("wifi: service executable mount stage %d status %d\n", wifi_bin_stage, wifi_bin_status);
-+	/* fuxi audio (UniXNU-sheng zzyd-sheng-audio-addon-mount.patch): the board's audio server plug-in next to the system's
-+	 * (the audio server loads every driver bundle in this directory). */
++	/* fuxi audio: the board's audio server plug-in directory. Round 46: mounted without MNT_UNION, so the system's plug-ins are hidden
++	 * (as sheng's overlay hides them): AppleAOPAudioPlugin and usbaudiodxpc carry IOKit matching for hardware this board lacks, the plug-in
++	 * manager defers them, and VirtualAudio's deferred initialisation timed out ("No Audio Device Available", round 45). The Bluetooth
++	 * plug-in comes along as an unchanged copy in the addon. */
 +	static const char audio_source[] = "/private/var/ngpu/audio", audio_point[] = "/System/Library/Audio/Plug-Ins/HAL";
 +	static volatile int audio_stage, audio_status;
-+	native_gpu_addon_mount(p, scratch, 0x600, audio_source, sizeof(audio_source), audio_point, sizeof(audio_point),
-+	    "/System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver", "/System/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Info.plist",
-+	    &audio_stage, &audio_status);
-+	printf("audio: plug-in mount stage %d status %d\n", audio_stage, audio_status);
-+	/* fuxi bluetooth (UniXNU-sheng sheng-bluetooth-runtime.patch): standard system paths retain launchd policy and dyld lookup. */
-+	uint32_t bluetooth_enabled = 0;
-+	if (PE_parse_boot_argn("bluetooth", &bluetooth_enabled, sizeof(bluetooth_enabled)) && bluetooth_enabled == 1) {
-+		static const char bt_lib_source[] = "/private/var/ngpu/bluetooth-lib", bt_lib_point[] = "/usr/lib";
-+		static const char bt_bin_source[] = "/private/var/ngpu/bluetooth-bin", bt_bin_point[] = "/usr/sbin";
-+		static volatile int bt_lib_stage, bt_lib_status, bt_bin_stage, bt_bin_status;
-+		native_gpu_addon_mount(p, scratch, 0x600, bt_lib_source, sizeof(bt_lib_source),
-+		    bt_lib_point, sizeof(bt_lib_point), "/usr/lib/dyld", "/usr/lib/QcaBTType0.dylib", &bt_lib_stage, &bt_lib_status);
-+		if (bt_lib_stage == 5 && !bt_lib_status) {
-+			native_gpu_addon_mount(p, scratch, 0x600, bt_bin_source, sizeof(bt_bin_source),
-+			    bt_bin_point, sizeof(bt_bin_point), "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime", &bt_bin_stage, &bt_bin_status);
++	{
++		vnode_t audio_probe = NULLVP;
++		int audio_error = vnode_lookup(audio_source, 0, &audio_probe, vfs_context_current());
++		audio_stage = 1;
++		if (!audio_error) {
++			vnode_put(audio_probe);
++			audio_probe = NULLVP;
++			struct mount_args audio_request = {.type = scratch + 0x600, .path = scratch + 0x600 + 0x20, .flags = MNT_RDONLY,
++			    .data = scratch + 0x600 + 0x100};
++			int32_t audio_result = 0;
++			if (!(audio_error = copyout("bindfs", audio_request.type, 7)) &&
++			    !(audio_error = copyout(audio_point, audio_request.path, sizeof(audio_point))) &&
++			    !(audio_error = copyout(audio_source, audio_request.data, sizeof(audio_source)))) {
++				audio_stage = 2;
++				native_bindfs_boot_mount = 1;
++				audio_error = mount(p, &audio_request, &audio_result);
++				native_bindfs_boot_mount = 0;
++				if (!audio_error) {
++					audio_stage = 3;
++					audio_error = vnode_lookup("/System/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Info.plist", 0, &audio_probe,
++					    vfs_context_current());
++					if (!audio_error) {vnode_put(audio_probe); audio_probe = NULLVP; audio_stage = 4;}
++					/* stage 5: the system's AOP plug-in is hidden */
++					if (!audio_error && vnode_lookup("/System/Library/Audio/Plug-Ins/HAL/AppleAOPAudioPlugin.driver", 0, &audio_probe,
++					    vfs_context_current())) {audio_stage = 5;} else if (audio_probe) {vnode_put(audio_probe); audio_probe = NULLVP;}
++				}
++			}
 +		}
-+		printf("[bluetooth-runtime] library=%d/%d executables=%d/%d\n", bt_lib_stage, bt_lib_status, bt_bin_stage, bt_bin_status);
++		audio_status = audio_error;
 +	}
++	printf("audio: plug-in mount stage %d status %d\n", audio_stage, audio_status);
  	native_cryptex_os_view(p, scratch);
  	native_gestalt_cache_drop(p, scratch);
  	native_ls_store_drop(p, scratch);

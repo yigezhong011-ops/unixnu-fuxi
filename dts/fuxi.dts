@@ -19,8 +19,7 @@
         status = "okay";
     };
 
-    // Export /arm-io/bluetooth before launchd evaluates bluetoothd / BlueTool device-tree
-    // conditions, matching UniXNU-sheng. BluetoothProbe fills local-mac-address at runtime.
+    // round 73: bluetoothd / BlueTool launchd jobs are limited to the "bluetooth" device-tree node (as sheng.dts).
     bluetooth {
         device_type = "bluetooth";
         compatible = "qcom,wcn7850-bt";

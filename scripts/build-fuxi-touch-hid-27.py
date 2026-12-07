@@ -150,6 +150,7 @@ def compile_from_record(rec, src, dst, extra=(), is_cpp=True):
         elif not value.startswith('-W'):
             cmd.append(value)
         i += 1
+    # round 70: -Os for every board object; the iris VPU code (~100 KiB) no longer fit below the collection data at -O2
     cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
     if is_cpp:
         cmd += ['-Wno-c99-designator', '-Wno-reorder-init-list',
@@ -218,6 +219,7 @@ def bind_hid_abi(obj_path, abi, expected_vtable, base_token, data_syms, stem_pre
 def main():
     cxx_rec = json.loads((OBJ / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
     c_rec = json.loads((OBJ / 'osfmk/DEVELOPMENT/startup.o.json').read_text().strip().rstrip(','))
+    bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
 
     hid_refer = (ROOT / 'refer/IOHIDFamily').resolve()
     fts_refer = (ROOT / 'refer/FuxiFtsTouch').resolve()
@@ -252,7 +254,7 @@ def main():
     # 72 px (24 pt) horizontal back-swipe edge, 96 px (32 pt, ~5.8 mm) vertical Home/Control-Center edge.
     nhi_src_text = (sheng_hid_refer / 'NativeHidInput.cpp').read_text()
     old_edge = 'static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;'
-    new_edge = 'static const int32_t kEdgeX=72*65536/1080,kEdgeY=96*65536/2400;'
+    new_edge = 'static const int32_t kEdgeX=72*65536/1080,kEdgeY=96*65536/2400;'  # Mrioosts e27f9ab: 24 pt back edge, 32 pt Home edge
     require(old_edge in nhi_src_text, 'NativeHidInput.cpp missing expected kEdgeX/kEdgeY line')
     staged_nhi = OUT / 'NativeHidInput.cpp'
     staged_nhi.write_text(nhi_src_text.replace(old_edge, new_edge, 1))
@@ -333,6 +335,58 @@ def main():
     wifi_objects += [Path(line.split(' ', 1)[1]) for line in subprocess.check_output(['python3', str(ROOT / 'scripts/build-ath12k-wifi.py'), str(wifi_dir), str(OUT / 'ath12k-wifi')], timeout=3600,
                                                                  text=True).splitlines() if line.startswith('OBJ ')]
 
+    # Audio DSP and battery (docs/zh/porting/power sections 2 and 4; UniXNU-sheng sources, fuxi's 0x6080000 ADSP carveout as on iOS 17):
+    # adsp=2 starts the DSP, GLINK and the PMIC GLINK battery manager; ShengBattery is an IOPMPowerSource registered late.
+    adsp_inc = ['-I', pkg, '-Wno-error', '-w']
+    adsp_objects = []
+    for stem in ('AdspProbe', 'BatteryProbe', 'AudioProbe', 'FuxiHaptics'):
+        compile_from_record(cxx_rec, pkg / (stem + '.cpp'), OUT / (stem + '.o'), extra=adsp_inc, is_cpp=True)
+        adsp_objects.append(OUT / (stem + '.o'))
+    compile_from_record(cxx_rec, pkg / 'ShengBattery.cpp', OUT / 'ShengBattery.o', extra=adsp_inc, is_cpp=True)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_ShengBattery.cpp', OUT / 'ShengBattery.o', OUT / 'ShengBattery.late.o'])
+    adsp_objects.append(OUT / 'ShengBattery.late.o')
+    # audio (iOS 17 fuxi port: CS35L41 amplifiers): the audio service registers late, as ShengBattery
+    compile_from_record(cxx_rec, pkg / 'ShengAudioService.cpp', OUT / 'ShengAudioService.o', extra=adsp_inc, is_cpp=True)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_ShengAudioService.cpp', OUT / 'ShengAudioService.o', OUT / 'ShengAudioService.late.o'])
+    adsp_objects.append(OUT / 'ShengAudioService.late.o')
+    for stem in ('QcomMdt', 'FatVolume', 'QcomQrtr', 'ShengQrtr', 'QcomSmem', 'QcomSmp2p', 'QcomGlink', 'QcomQmp', 'ShengBattmgr', 'ShengChargeAuth',
+                 'ShengGpr', 'ShengAudioReach', 'FuxiCs35l41', 'FuxiAudioRt', 'GeniI2c'):
+        compile_from_record(c_rec, pkg / (stem + '.c'), OUT / (stem + '.o'), extra=adsp_inc, is_cpp=False)
+        adsp_objects.append(OUT / (stem + '.o'))
+    # the firmware reader goes through the VFS: BSD flags
+    bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
+    compile_from_record(bsd_rec, pkg / 'AdspFirmware.c', OUT / 'AdspFirmware.o', extra=adsp_inc, is_cpp=False)
+    adsp_objects.append(OUT / 'AdspFirmware.o')
+
+    # Video (round 70): sheng's QcomIris (the SM8550 iris VPU, the same block on fuxi), its decoder device and VideoToolbox's
+    # paravirtualized codec host; fuxi's own signed vpu30_4v.mbn (odm partition) from the Data addon, the 0x9bb00000 7 MiB carveout.
+    iris = DEVICE / 'drivers/QcomIris'
+    video_objects = [Path(line.split(' ', 1)[1]) for line in subprocess.check_output(['python3', str(DEVICE / 'scripts/build-qcom-iris.py'),
+        str(iris), str(OUT / 'qcom-iris'), '--tree', str(ROOT)], timeout=3600, text=True).splitlines() if line.startswith('OBJ ')]
+    plat = ROOT / 'kits/Sm8550Platform'
+    for stem in ('Sm8550VideoCc', 'Sm8550AppsSmmu'):
+        compile_from_record(c_rec, plat / (stem + '.c'), OUT / (stem + '.o'), extra=['-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os'], is_cpp=False)
+        video_objects.append(OUT / (stem + '.o'))
+    iris_inc = ['-I', pkg, '-I', iris / 'include', '-I', iris / 'kernel', '-I', iris / 'shim', '-I', iris / 'deps/linux/drivers/media/platform/qcom/iris',
+                '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os']
+    for src in (pkg / 'VideoProbe.cpp', pkg / 'VideoToolboxProbe.cpp', iris / 'kernel/IrisMedia.cpp', iris / 'kernel/VtHost.cpp', iris / 'kernel/VtParavirt.cpp'):
+        compile_from_record(cxx_rec, src, OUT / (src.stem + '.o'), extra=iris_inc, is_cpp=True)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_VtParavirt.cpp', OUT / 'VtParavirt.o', OUT / 'VtParavirt.late.o'])
+    video_objects += [OUT / 'VideoProbe.o', OUT / 'VideoToolboxProbe.o', OUT / 'IrisMedia.o', OUT / 'VtHost.o', OUT / 'VtParavirt.late.o']
+
+    # Bluetooth (round 72): UniXNU/QcaBluetooth (Linux btqca over the QUP2 SE6 GENI UART) and sheng's BluetoothProbe; fuxi uses the same
+    # WCN7850 pins and serial engine (iOS 17 FuxiBluetooth.cpp). Firmware hmtbtfw20.tlv / hmtnv20.* from fuxi's BTFM partition, Data addon firmware/qca.
+    qbt = DEVICE / 'drivers/QcaBluetooth'
+    require((qbt / 'include/qbt.h').is_file(), f'missing {qbt}/include/qbt.h (QcaBluetooth)')
+    bt_objects = [Path(line.split(' ', 1)[1]) for line in subprocess.check_output(['python3', str(DEVICE / 'scripts/build-qca-bluetooth.py'),
+        str(qbt), str(OUT / 'qca-bluetooth'), '--tree', str(ROOT)], timeout=3600, text=True).splitlines() if line.startswith('OBJ ')]
+    bt_inc = ['-I', pkg, '-I', qbt / 'include', '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os', '-Wno-error', '-w']
+    compile_from_record(cxx_rec, pkg / 'BluetoothProbe.cpp', OUT / 'BluetoothProbe.o', extra=bt_inc, is_cpp=True)
+    bt_objects.append(OUT / 'BluetoothProbe.o')  # BluetoothFirmware.c: built by build-sheng-source-storage.py
+
     c_objects = []
     for src in (
         fts_refer / 'FtsProtocol.c',
@@ -343,52 +397,6 @@ def main():
         dst = OUT / (src.stem + '.o')
         compile_from_record(c_rec, src, dst, extra=touch_inc, is_cpp=False)
         c_objects.append(dst)
-
-    # ---- Stage 3: SM8550 ADSP + Shared IPC (SMEM/GLINK/QRTR) + Audio + Battery ----
-    s3_objs = []
-    s3_cpp_flags = [*touch_inc, '-Wno-error', '-w']
-    for src_name in (
-        'AdspProbe.cpp',
-        'FuxiAdspFirmware.cpp',
-        'AudioProbe.cpp',
-        'ShengAudioService.cpp',
-        'BatteryProbe.cpp',
-        'ShengBattery.cpp',
-    ):
-        dst = OUT / (Path(src_name).stem + '.s3.o')
-        compile_from_record(cxx_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=True)
-        if src_name in ('ShengAudioService.cpp', 'ShengBattery.cpp'):
-            late_dst = OUT / (Path(src_name).stem + '.s3.late.o')
-            sym = f'__GLOBAL__sub_I_{src_name}'
-            run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol={sym}', dst, late_dst])
-            dst = late_dst
-        s3_objs.append(dst)
-    for src_name in (
-        'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c', 'QcomSmem.c', 'QcomSmp2p.c',
-        'QcomQrtr.c', 'ShengQrtr.c', 'FatVolume.c',
-        'GeniI2c.c', 'ShengGpr.c', 'ShengAudioReach.c', 'FuxiCs35l41.c', 'FuxiAudioRt.c',
-        'ShengBattmgr.c', 'ShengChargeAuth.c', 'FuxiUcsiStubs.c',
-    ):
-        dst = OUT / (Path(src_name).stem + '.s3.o')
-        compile_from_record(c_rec, pkg / src_name, dst, extra=s3_cpp_flags, is_cpp=False)
-        s3_objs.append(dst)
-
-    qbt_dir = (DEVICE.parent / 'QcaBluetooth').resolve()
-    require((qbt_dir / 'include/qbt.h').is_file(), f'missing {qbt_dir}/include/qbt.h (QcaBluetooth)')
-    soc_dir = ROOT / 'kits/Sm8550Platform'
-    bt_inc = [*touch_inc, '-I' + str(qbt_dir / 'include'), '-I' + str(soc_dir),
-              '-I' + str(ROOT / 'kits/ArmSmmu4K'), '-Os', '-Wno-error', '-w']
-    bt_c_out = subprocess.check_output([
-        sys.executable, str(DEVICE / 'scripts/build-qca-bluetooth.py'),
-        str(qbt_dir), str(OUT / 'qca-bluetooth'), '--tree', str(ROOT),
-    ], timeout=3600, text=True)
-    for line in bt_c_out.splitlines():
-        if line.startswith('OBJ '):
-            s3_objs.append(Path(line.split(' ', 1)[1].strip()))
-    dst_bt = OUT / 'BluetoothProbe.bt.o'
-    compile_from_record(cxx_rec, pkg / 'BluetoothProbe.cpp', dst_bt, extra=bt_inc, is_cpp=True)
-    s3_objs.append(dst_bt)
-    print(f'Built QcaBluetooth + BluetoothProbe.cpp ({qbt_dir})')
 
     archive = OUT / 'libFuxiTouchHid.a'
     archive.unlink(missing_ok=True)
@@ -404,7 +412,9 @@ def main():
         OUT / 'FuxiBacklightProbe.o',
         *c_objects,
         *wifi_objects,
-        *s3_objs,
+        *adsp_objects,
+        *video_objects,
+        *bt_objects,
     ]
     run(['xcrun', 'ar', 'rcs', archive, *objects])
     (OUT / 'build-report.json').write_text(json.dumps({

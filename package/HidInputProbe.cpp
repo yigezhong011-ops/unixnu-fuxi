@@ -24,6 +24,10 @@ extern "C" IOService *fuxi_hid_buttons_allocate(void);
 extern "C" void fuxi_buttons_probe(void);
 extern "C" void fuxi_backlight_probe(void);
 extern "C" void sheng_wifi_probe(void);   // WifiProbe.cpp, boot-arg wifi=N (own thread)
+extern "C" void sheng_bluetooth_probe(void) __attribute__((weak_import));   // BluetoothProbe.cpp, boot-arg bluetooth=1 (round 72)
+extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=2 (own thread)
+extern "C" void sheng_battery_probe(void);
+extern "C" void sheng_audio_probe(void);     // AudioProbe.cpp (iOS 17 fuxi port), after the DSP; audio=0 turns it off
 
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -176,6 +180,10 @@ void native_hid_input_probe(void) {
     fuxi_buttons_probe();  // PMIC power/volume keys -> report 2 (buttons=1), see FuxiButtonProbe.cpp
     fuxi_backlight_probe();  // DSI DCS panel brightness service (backlight=1), see FuxiBacklight.cpp
     sheng_wifi_probe();
+    if (sheng_bluetooth_probe) sheng_bluetooth_probe();
+    sheng_adsp_probe();
+    sheng_battery_probe();
+    sheng_audio_probe();
     native_hid_load_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     if (!native_hid_load_status)
         native_hid_matching_load_status = OSKext::loadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver",

@@ -39,6 +39,7 @@ struct QcomQrtr {
     struct {uint32_t service, instance, node, port;} remote[QCOM_QRTR_MAX_REMOTE];
     uint32_t remote_count;
     /* counters for the log */
+    uint32_t lookups[8], lookup_count, other_types; /* fuxi probe: NEW_LOOKUP (service<<8|instance low byte), other control types seen (bitmask) */
     uint32_t rx_packets, rx_data, rx_bad, rx_unrouted, tx_packets, tx_refused, resumes_sent;
 };
 

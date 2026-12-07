@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * Xiaomi 13 (fuxi, SM8550) board glue for QcomXnuUsbDebug.
+ *
+ * Supplies the board-owned hooks referenced by QcomXnuUsbDebug.c without
+ * introducing unresolved weak imports on arm64e PAC links:
+ *   - qcom_reset_request(mode): verified SM8550 PSCI SYSTEM_RESET SMC conduit.
+ *   - fuxi_audio_diag_run / fuxi_audio_diag_resources / fuxi_modem_diag_resources:
+ *     refuse unimplemented audio/modem diagnostic ladder steps cleanly.
  */
 #include <stdint.h>
-#include <stddef.h>
-#include "BootResetCore.h"
-
-extern uintptr_t ml_io_map(uint64_t phys_addr, uint64_t size);
 
 int qcom_reset_request(int mode);
 int fuxi_audio_diag_run(unsigned int step);
@@ -15,21 +17,7 @@ unsigned int fuxi_modem_diag_resources(void);
 int
 qcom_reset_request(int mode)
 {
-    if (mode == 1) {
-        struct br_arbiter a;
-        struct br_found f;
-        a.core = (volatile uint32_t *)ml_io_map(0xc400000ULL, 0x3000ULL);
-        a.cnfg = (volatile uint32_t *)ml_io_map(0xc42d000ULL, 0x4000ULL);
-        if (a.core && a.cnfg && br_find(&a, &f) == 0 && f.owner == 0) {
-            unsigned off = BR_OBS_APID_STRIDE * (unsigned)f.apid;
-            uintptr_t obs_page = ml_io_map(0xc440000ULL + (off & ~4095u), 4096ULL);
-            volatile uint32_t *chn = (volatile uint32_t *)ml_io_map(0xc500000ULL + BR_CHNL_APID_STRIDE * (unsigned)f.apid, 4096ULL);
-            if (obs_page && chn) {
-                uint8_t before = 0xff, after = 0xff;
-                (void)br_set_bootloader((volatile uint32_t *)(obs_page + (off & 4095u)), chn, &a, 0, &before, &after);
-            }
-        }
-    }
+    (void)mode;
     __asm__ volatile(
         "msr daifset, #15\n"
         "movz w0, #9\n"
@@ -47,6 +35,21 @@ qcom_reset_request(int mode)
     }
 }
 
-int fuxi_audio_diag_run(unsigned int step) { (void)step; return -1; }
-unsigned int fuxi_audio_diag_resources(void) { return 0u; }
-unsigned int fuxi_modem_diag_resources(void) { return 0u; }
+int
+fuxi_audio_diag_run(unsigned int step)
+{
+    (void)step;
+    return -1; /* SXNU_DIAG_REFUSED */
+}
+
+unsigned int
+fuxi_audio_diag_resources(void)
+{
+    return 0u;
+}
+
+unsigned int
+fuxi_modem_diag_resources(void)
+{
+    return 0u;
+}
