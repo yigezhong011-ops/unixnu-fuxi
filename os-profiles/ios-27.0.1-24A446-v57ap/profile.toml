@@ -74,13 +74,6 @@ amfi-only-platform-code = 1
 [adt.product.bytes]
 "product-id" = "17af4e7fd5db10aeff272d7e6f43e9e8cb96c1ad"
 
-# fuxi round 47: /product/audio acoustic-id, MobileGestalt's AcousticID. VirtualAudio reads its tuning directory from it
-# (/System/Library/Audio/Tunings/AID<n>/VAD/graph_configurations.plist); without it the answer is 0, AID0 does not exist and the
-# plug-in stays "not initialized yet" (round 45/46; the iOS 17 port's make-fuxi-adt.py found the same). The 24A446 OS volume carries
-# only AID8023.
-[adt.product.audio.u32]
-"acoustic-id" = 8023
-
 
 [payload.adt]
 "chip_id" = "8150"
