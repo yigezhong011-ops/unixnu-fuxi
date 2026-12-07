@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +43,10 @@ jobs:
           repository: Mrioosts/UniXNU
           path: UniXNU
           submodules: recursive
+      - name: update Adreno740 to upstream PR #37 (fabdf17)
+        run: |
+          git -C UniXNU/drivers/Adreno740 fetch --depth 1 origin fabdf173f4de125f4e5d09c961539658694e95f6
+          git -C UniXNU/drivers/Adreno740 checkout --detach fabdf173f4de125f4e5d09c961539658694e95f6
       - uses: actions/checkout@v4
         with:
           repository: Mrioosts/uefi-fuxi
