@@ -109,12 +109,8 @@ text_fixups = [
   # fuxi round 61: VirtualAudio (24A446) fails the built-in speaker route with "HAL Speaker Protection is missing" because this board has
   # no closed-loop speaker protection (no Thiele-Small data, no AOP). The check result's branch to the failure is removed in the three
   # routing handlers: Playback (0x1460b4 tbz w19 -> nop), PlaybackAndRecord (0x10e6e4 tbnz x0,#32 -> b +0xc0), Broadcast (0x35ae74 tbz w0 -> nop).
-  "VirtualAudio,1460b4,73170036,1f2003d5",
-  "VirtualAudio,10e6e4,000600b7,30000014",
-  "VirtualAudio,35ae74,c0010036,1f2003d5",
   # round 67: with the speaker on Device_Speaker_Aspen, VirtualAudio's own speaker-protection audit calls std::terminate when a VAD is
   # routed to the speaker without protection (audiomxd crash loop, stuck Apple logo). Its branch to that path (0x173350 cbnz) is removed.
-  "VirtualAudio,173350,801d0035,1f2003d5",
   # round 62: with the check skipped, Playback then demands HAL-owned read-only volume (kHardwareOnlyReadOnly, the HAL speaker protection's
   # volume mode) and throws a precondition failure; that comparison's branch to the throw (0x1464e0 b.ne) is removed too.
   # merged from Mrioosts/UniXNU-fuxi (549ed16, f11809b): the keyboard's dictation availability notification loop

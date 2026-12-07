@@ -627,8 +627,34 @@ bool submit(uint64_t n) {
     const uint32_t slot = (uint32_t)(n % kSlots);
     int16_t *dst = reinterpret_cast<int16_t *>(gAudio.bufferVa + slot * kPeriodBytes);
     const uint32_t at = (uint32_t)((n * kPeriodFrames) % kRingFrames), head = kRingFrames - at < kPeriodFrames ? kRingFrames - at : kPeriodFrames;
-    devCopy16(dst, gAudio.out + at * kChannels, head * kChannels * 2);
-    if (head < kPeriodFrames) devCopy16(dst + head * kChannels, gAudio.out, (kPeriodFrames - head) * kChannels * 2);
+    {
+        volatile int16_t *vdst = dst;
+        const int16_t *src1 = gAudio.out + at * kChannels;
+        const size_t n1 = head * kChannels;
+        uint32_t vm = 1000u;
+        if (!gAudio.tone && gAudio.ctl) {
+            const ShengAudioDiag *dg = reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET);
+            vm = dg->volume_milli;
+            if (vm > 1000u) vm = 1000u;
+        }
+        if (vm >= 1000u) {
+            for (size_t i = 0; i < n1; ++i) vdst[i] = src1[i];
+            if (head < kPeriodFrames) {
+                const size_t n2 = (kPeriodFrames - head) * kChannels;
+                for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = gAudio.out[i];
+            }
+        } else if (vm == 0u) {
+            for (size_t i = 0; i < kPeriodFrames * kChannels; ++i) vdst[i] = 0;
+        } else {
+            const int32_t gain = (int32_t)vm;
+            for (size_t i = 0; i < n1; ++i) vdst[i] = (int16_t)(((int32_t)src1[i] * gain) / 1000);
+            if (head < kPeriodFrames) {
+                const size_t n2 = (kPeriodFrames - head) * kChannels;
+                for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = (int16_t)(((int32_t)gAudio.out[i] * gain) / 1000);
+            }
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
     if (!gAudio.tone) {
         memset(gAudio.out + at * kChannels, 0, head * kChannels * 2);
         if (head < kPeriodFrames) memset(gAudio.out, 0, (kPeriodFrames - head) * kChannels * 2);
