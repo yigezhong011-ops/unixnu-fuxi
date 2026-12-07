@@ -31,7 +31,7 @@ extern void proc_name(int pid, char *buf, int size);
 #define FUXI_CSW_SLOTS 1024
 static struct {uint64_t tid; uint32_t last; uint32_t gen;} gCsw[FUXI_CSW_SLOTS];
 static struct {uint32_t delta; int pid; uint64_t tid; char name[20]; char tn[24];} gCswTop[8];
-extern volatile uint64_t armcpu_sample[8][16] __attribute__((weak_import));
+__attribute__((weak)) volatile uint64_t armcpu_sample[8][16];
 /* fuxi round 46: per core, the thread seen most often in the last 16 timer interrupts */
 static uint64_t gSamp[8][16];
 static struct {unsigned hits; int pid; uint64_t tid; char name[20]; char tn[24];} gSampBest[8];

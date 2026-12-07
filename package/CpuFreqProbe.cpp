@@ -111,8 +111,9 @@ extern volatile uint32_t native_thermal_lmh[3][8];
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 uint64_t sheng_cpu_idle_mach(int cpu);
 unsigned armcpu_stats_row(unsigned index, char *row, unsigned size);
-extern volatile uint32_t armcpu_ipi_matrix[8][8], armcpu_core_sgi[8], armcpu_core_timer[8], armcpu_timer_gap[8][5], armcpu_timer_next[8][6];
-extern "C" volatile uint64_t armcpu_ipi_bt[64][7], armcpu_ipi_ref, armcpu_timer_early[8];
+extern "C" volatile uint32_t armcpu_core_sgi[8], armcpu_core_timer[8];
+extern "C" __attribute__((weak)) volatile uint32_t armcpu_ipi_matrix[8][8], armcpu_timer_gap[8][5], armcpu_timer_next[8][6];
+extern "C" __attribute__((weak)) volatile uint64_t armcpu_ipi_bt[64][7], armcpu_ipi_ref, armcpu_timer_early[8];
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
