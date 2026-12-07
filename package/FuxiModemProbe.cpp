@@ -498,7 +498,7 @@ void readCrashReason()
 /* ---- the doorbells ---- */
 
 }   // namespace (fuxi: the shared-IPCC hooks have C linkage)
-extern "C" void fuxi_adsp_ipcc_id(uint32_t id) __attribute__((weak_import));
+extern "C" __attribute__((weak)) void fuxi_adsp_ipcc_id(uint32_t) {}
 extern "C" void fuxi_modem_ipcc_id(uint32_t id);
 namespace {
 void ipccIrq(void *)
