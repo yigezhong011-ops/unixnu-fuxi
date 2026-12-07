@@ -81,11 +81,6 @@ amfi-only-platform-code = 1
 [adt.product.audio.u32]
 "acoustic-id" = 8023
 
-# fuxi round 94: /product/haptics so MobileGestalt answers DeviceSupportsHaptics=true and CoreHaptics/VirtualAudio routes to Actuator.
-[adt.product.haptics.u32]
-"closed-loop" = 1
-"supports-3rd-party-haptics" = 1
-"power-control-features" = 2
 
 [payload.adt]
 "chip_id" = "8150"

@@ -45,8 +45,8 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_ShengAudioService.cpp");
 extern "C" void sheng_audio_service_start(void);
 
-extern "C" ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *) __attribute__((weak_import));
-extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __attribute__((weak_import));
+extern "C" ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *);
+extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t);
 // [0] stage (see the list above, x10 for sub-steps, 60 serving; negative: the step that failed), [1] last DSP status, [2] DSP
 // answers, [3] buffer map handle, [4] periods sent, [5] periods returned, [6] amplifiers identified (bit per amplifier),
 // [7] amplifiers with the PLL locked, [8] amplifiers reporting errors, [9] SMMU result (bit per stream, or an error code << 8),
@@ -75,7 +75,7 @@ constexpr uint32_t kPeriodBytes = kPeriodFrames * kChannels * 2, kSlots = 8, kBu
 // kLeadFrames: the least lead the plug-in is given (300 ms), so the audio server writes that far ahead. Its IO cycles come up to 157 ms
 // late (i539: write-ahead -734..6738 frames with a 120 ms safety offset), and each late cycle was a gap; a run raises it when the DSP's
 // queue needs more (syncPlayback).
-constexpr uint32_t kInFlight = 4, kLeadFrames = 30 * kPeriodFrames, kKeepMs = 5000;
+constexpr uint32_t kInFlight = 4, kLeadFrames = 15 * kPeriodFrames, kKeepMs = 5000;
 // Capture periods (mono) live in the second half of the DSP buffer; the microphone graphs start in this order and stop in reverse.
 constexpr uint32_t kCapBytes = kPeriodFrames * 2, kCapOffset = 32 * 1024, kCapSlots = 8;
 const uint32_t kMicUp[2] = {AR_SG_MIC, AR_SG_CAPTURE}, kMicDown[2] = {AR_SG_CAPTURE, AR_SG_MIC};
@@ -332,21 +332,10 @@ bool setupSmmu() {
 // memcpy need normal memory). The DSP takes it as address | stream index << 32: index 1 of the audio streams (0x1001 & 0xf), as its
 // client sends it; i491 to i495 sent a 36-bit address, whose upper word the DSP read as stream 8 and refused with status 1.
 constexpr uint64_t kLowBuffer = 0xd0000000ULL;
-// fuxi round 37: the write-combined mapping behaves as device memory here: memset (DC ZVA) took an alignment fault (round 24 panic,
-// esr 0x96000061) and memcpy stalled the ADSP loader. Every access to the period buffer is a single aligned volatile access.
-inline void devZero(uint8_t *to, size_t bytes) {
-    volatile uint64_t *d = reinterpret_cast<volatile uint64_t *>(to);
-    for (size_t i = 0; i < bytes / 8; ++i) d[i] = 0;
-}
-inline void devCopy16(void *to, const void *from, size_t bytes) {
-    volatile uint16_t *d = reinterpret_cast<volatile uint16_t *>(to);
-    const uint16_t *s = reinterpret_cast<const uint16_t *>(from);
-    for (size_t i = 0; i < bytes / 2; ++i) d[i] = s[i];
-}
 }  // namespace
 extern "C" unsigned long gPhysBase, gPhysSize;                         // osfmk/arm64: the kernel's physical window
 extern "C" uint64_t kvtophys(uint64_t va);
-extern "C" int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute__((weak_import));
+extern "C" int native_ram_block_gpu_addon(const uint8_t **, uint64_t *);
 namespace {
 uint64_t gAddonBytes;
 uint64_t fuxiAddonPa() {
@@ -357,7 +346,7 @@ uint64_t fuxiAddonPa() {
 uint64_t fuxiAddonBytes() {return gAddonBytes;}
 bool setupBuffer() {
     uint64_t pa = kLowBuffer;
-    PE_parse_boot_argn("audio-pa", &pa, sizeof pa);
+    PE_parse_boot_argn("sheng-audio-pa", &pa, sizeof pa);
     if ((pa & 0xfff) || pa + kBufferBytes > 0x100000000ULL) return false;
     // fuxi: the buffer must be memory nobody owns after boot. Refuse it inside the kernel's physical window (gPhysBase/gPhysSize) or
     // the boot image's GPU addon (NativeRamBlock, boot memory the loader placed), and say where those are.
@@ -374,7 +363,11 @@ bool setupBuffer() {
     gAudio.dspAddr = pa | 1ull << 32;
     gAudio.bufferVa = reinterpret_cast<uint8_t *>(gAudio.low.va);
     native_audio_pa = gAudio.bufferPa;
-    devZero(gAudio.bufferVa, kBufferBytes);
+    {
+        volatile uint64_t *z64 = reinterpret_cast<volatile uint64_t *>(gAudio.bufferVa);
+        for (size_t i = 0; i < kBufferBytes / 8; ++i) z64[i] = 0;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
     return true;
 }
 
@@ -627,8 +620,34 @@ bool submit(uint64_t n) {
     const uint32_t slot = (uint32_t)(n % kSlots);
     int16_t *dst = reinterpret_cast<int16_t *>(gAudio.bufferVa + slot * kPeriodBytes);
     const uint32_t at = (uint32_t)((n * kPeriodFrames) % kRingFrames), head = kRingFrames - at < kPeriodFrames ? kRingFrames - at : kPeriodFrames;
-    devCopy16(dst, gAudio.out + at * kChannels, head * kChannels * 2);
-    if (head < kPeriodFrames) devCopy16(dst + head * kChannels, gAudio.out, (kPeriodFrames - head) * kChannels * 2);
+    {
+        volatile int16_t *vdst = dst;
+        const int16_t *src1 = gAudio.out + at * kChannels;
+        const size_t n1 = head * kChannels;
+        uint32_t vm = 1000u;
+        if (!gAudio.tone && gAudio.ctl) {
+            const ShengAudioDiag *dg = reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET);
+            vm = dg->volume_milli;
+            if (vm > 1000u) vm = 1000u;
+        }
+        if (vm >= 1000u) {
+            for (size_t i = 0; i < n1; ++i) vdst[i] = src1[i];
+            if (head < kPeriodFrames) {
+                const size_t n2 = (kPeriodFrames - head) * kChannels;
+                for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = gAudio.out[i];
+            }
+        } else if (vm == 0u) {
+            for (size_t i = 0; i < kPeriodFrames * kChannels; ++i) vdst[i] = 0;
+        } else {
+            const int32_t gain = (int32_t)vm;
+            for (size_t i = 0; i < n1; ++i) vdst[i] = (int16_t)(((int32_t)src1[i] * gain) / 1000);
+            if (head < kPeriodFrames) {
+                const size_t n2 = (kPeriodFrames - head) * kChannels;
+                for (size_t i = 0; i < n2; ++i) vdst[n1 + i] = (int16_t)(((int32_t)gAudio.out[i] * gain) / 1000);
+            }
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
     if (!gAudio.tone) {
         memset(gAudio.out + at * kChannels, 0, head * kChannels * 2);
         if (head < kPeriodFrames) memset(gAudio.out, 0, (kPeriodFrames - head) * kChannels * 2);
@@ -747,10 +766,8 @@ void captured(const ArAnswer &a) {
     if (gAudio.capInFlight) gAudio.capInFlight--;
     const uint32_t slot = (uint32_t)((a.address - (gAudio.dspAddr + kCapOffset)) / kCapBytes) % kCapSlots;
     const uint32_t offset = a.offset < kCapBytes ? a.offset & ~1u : 0, bytes = a.data_bytes < kCapBytes - offset ? a.data_bytes : kCapBytes - offset;
-    const volatile int16_t *dev = reinterpret_cast<const volatile int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes + offset);
+    const int16_t *src = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes + offset);
     const uint32_t count = bytes / 2;
-    int16_t src[kCapBytes / 2];
-    for (uint32_t i = 0; i < count; ++i) src[i] = dev[i];
     syncCapture();
     const uint64_t t = gAudio.capPos;
     for (uint32_t i = 0; i < count; ++i) gAudio.in[(t + i) % kRingFrames] = src[i];
@@ -820,7 +837,7 @@ void playTone() {
 
 // sheng-audio bit 8: an unattended check of the iOS output path. At 150 s of uptime one synthetic power button press locks the screen,
 // and SpringBoard plays its lock sound through the audio server, the plug-in and this service; [audio-service] then counts the requests.
-extern "C" bool sheng_buttons_press(uint32_t mask, uint32_t ms) __attribute__((weak_import));
+extern "C" bool sheng_buttons_press(uint32_t mask, uint32_t ms);
 void lockSoundThread(void *, wait_result_t) {
     uint64_t up = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &up);
@@ -1022,7 +1039,7 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
         if (a.opcode == AR_OP_READ_DONE) {
             native_mic_capture[1] = (int32_t)a.status;
             const uint32_t slot = (uint32_t)((a.address - (gAudio.dspAddr + kCapOffset)) / kCapBytes) % kCapSlots;
-            const volatile int16_t *p = reinterpret_cast<const volatile int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes);
+            const int16_t *p = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes);
             const uint32_t count = (a.data_bytes ? a.data_bytes : kCapBytes) / 2;
             for (uint32_t i = 0; i < count && i < kPeriodFrames; ++i) {
                 const int32_t v = p[i] < 0 ? -p[i] : p[i];
@@ -1155,57 +1172,6 @@ bool publishService() {
     return true;
 }
 
-// fuxi round 38: the audio PD is a static PD the HLOS starts (Android: "audioadsprpcd audiopd" -> remote_handle_open("createstaticpd:
-// audiopd") -> fastrpc INIT_CREATE_STATIC, method 8, in 3: {pid, namelen, pageslen}, the name, the pages). Until it runs, the ADSP
-// never opens adsp_apps (round 38 probe: fastrpcglink-apps-dsp opened, unclaimed; no audio servreg instance). The arguments go in one
-// page of the low gap past the period buffer, through the compute context bank the iOS 17 sensor probe used (SID 5, attach ret 0).
-struct __attribute__((packed)) RpcMsg {uint32_t pid, tid; uint64_t ctx; uint32_t handle, sc; uint64_t addr, size;};
-struct __attribute__((packed)) RpcRsp {uint64_t ctx; int32_t ret; uint32_t flags, version;};
-constexpr uint64_t kRpcPa = 0xd0010000ULL, kRpcSid = 5;
-constexpr uint16_t kRpcStreams[] = {0x1005, 0x1085, 0x1065};
-volatile int32_t gRpcUp, gRpcRx, gRpcRet = 0x7fffffff;
-void rpcState(void *, int up) {gRpcUp = up;}
-void rpcReceive(void *, const uint8_t *data, uint32_t length) {
-    ++gRpcRx;
-    if (length >= sizeof(RpcRsp)) {RpcRsp r; memcpy(&r, data, sizeof r); if (r.ctx == 0x3a3) gRpcRet = r.ret;
-        IOLog("fuxi audio rpc: rx len %u ctx %#llx ret %#x flags %#x\n", length, (unsigned long long)r.ctx, (unsigned)r.ret, r.flags);}
-    else IOLog("fuxi audio rpc: rx len %u\n", length);
-}
-void startAudioPd() {
-    static const ShengAdspClient client = {rpcState, rpcReceive};
-    ShengAdspChannel *ch = nullptr;
-    for (int i = 0; i < 900 && !ch; ++i) {ch = sheng_adsp_channel("fastrpcglink-apps-dsp", 2048, 4, 0, &client, nullptr); if (!ch) IOSleep(100);}
-    if (!ch) {IOLog("fuxi audio rpc: no channel\n"); return;}
-    for (int i = 0; i < 900 && !gRpcUp; ++i) IOSleep(100);   // round 39: the ADSP comes up tens of seconds into the boot
-    IOLog("fuxi audio rpc: channel up %d\n", (int)gRpcUp);
-    if (!gRpcUp) return;
-    struct smmu_io io = {reinterpret_cast<void *>(gAudio.smmu.va), smmuRd, smmuWr};
-    unsigned mask = 0;
-    for (unsigned i = 0; i < sizeof kRpcStreams / sizeof *kRpcStreams; ++i) {
-        struct smmu_plan plan = smmu_plan_bypass(&io, kRpcStreams[i], kRpcPa, 4096);
-        if (!(plan.error ? plan.error : smmu_configure_bypass(&io, &plan, kRpcStreams[i]))) mask |= 1u << i;
-    }
-    IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(kRpcPa, 4096, kIODirectionInOut);
-    IOMemoryMap *map = md ? md->map(kIOMapWriteCombineCache) : nullptr;
-    if (!map) {IOLog("fuxi audio rpc: no map\n"); return;}
-    volatile uint64_t *w = reinterpret_cast<volatile uint64_t *>(map->getVirtualAddress());
-    for (unsigned i = 0; i < 512; ++i) w[i] = 0;
-    const uint64_t base = kRpcPa | (kRpcSid << 32);
-    const uint32_t pid = 1002;
-    // remote_arg[3] at 0 | invoke_buf[3] at 48 | phy_page at 72 | in0 at 128 | name at 160 | pages at 192
-    w[0] = base + 128; w[1] = 12; w[2] = base + 160; w[3] = 8; w[4] = base + 192; w[5] = 16;
-    w[6] = 1ull; w[7] = 1ull; w[8] = 1ull;          // invoke_buf {num 1, pgidx 0} x3 (little endian: low word num)
-    w[9] = base; w[10] = 4096;                        // phy_page
-    w[16] = (uint64_t)pid | ((uint64_t)8 << 32);     // {pid, namelen 8}
-    w[17] = 0;                                        // pageslen 0
-    w[20] = 0x0064706f69647561ull;                    // "audiopd\0"
-    __asm__ volatile("dsb sy" ::: "memory");
-    RpcMsg msg = {pid, pid, 0x3a3, 1, (8u << 24) | (3u << 16), base, 4096};
-    const int rc = sheng_adsp_send(ch, &msg, sizeof msg);
-    for (int i = 0; i < 30 && gRpcRet == 0x7fffffff; ++i) IOSleep(100);
-    IOLog("fuxi audio rpc: create audiopd smmu %#x send %d rx %d ret %#x\n", mask, rc, (int)gRpcRx, (unsigned)gRpcRet);
-}
-
 void audioThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "sheng-audio");
     const uint64_t start = nowMs();
@@ -1235,10 +1201,6 @@ void audioThread(void *, wait_result_t) {
     static const ShengAdspClient client = {dspState, dspReceive};
     gAudio.channel = sheng_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr);
     if (!gAudio.channel) {fail(50); return;}
-    // round 43: publish the service now, before the ~60 s DSP bring-up, so the plug-in's open at load time shows in the counters
-    // (maps still fail until serving); round 40-42 saw no open at all.
-    const bool published = publishService();
-    startAudioPd();
     if (!waitUp(60000)) {fail(51); return;}
     stage(51);
     if (!dspReady()) return;
@@ -1247,7 +1209,7 @@ void audioThread(void *, wait_result_t) {
     stage(56);
     if (gAudio.toneMs) playTone();
     if (gAudio.mode & 4) micBringUp();
-    if (!published) {fail(58); return;}
+    if (!publishService()) {fail(58); return;}
     __atomic_store_n(&gAudio.ctl->state, gAudio.ctl->state | ShengAudioOutputReady, __ATOMIC_RELEASE);
     __atomic_store_n(&gAudio.serving, 1u, __ATOMIC_RELEASE);
     native_audio_stats[15] = (int32_t)(nowMs() - start);
@@ -1266,9 +1228,7 @@ extern "C" const ShengAudioDiag *sheng_audio_diag(void) {
 }
 
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type) {
-    // round 44: the shared pages exist from stage 10; the plug-in maps them when the audio server loads it (round 43: open 1,
-    // mapfail 1 before serving, then never again), so they are handed out before the DSP is up.
-    if (!gAudio.ctl) return nullptr;
+    if (!__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return nullptr;
     IOBufferMemoryDescriptor *m = type == ShengAudioMemoryControl ? gAudio.control.get() : type == ShengAudioMemoryOutput ? gAudio.outRing.get() :
                                   type == ShengAudioMemoryInput ? gAudio.inRing.get() : nullptr;
     if (m) m->retain();
@@ -1278,8 +1238,7 @@ extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type) {
 // [audio-requests]: the plug-in's last 16 requests, each ms since boot << 4 | selector, oldest first from [16] (the next slot).
 extern "C" {volatile uint64_t native_audio_requests[17];}
 extern "C" int sheng_audio_request(uint32_t selector) {
-    // round 44: a start before serving is kept in want (the serve loop picks it up) instead of refused
-    if (!gAudio.ctl) return -1;
+    if (!__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return -1;
     const uint64_t slot = __atomic_fetch_add(&native_audio_requests[16], 1, __ATOMIC_RELAXED) % 16;
     native_audio_requests[slot] = nowMs() << 4 | (selector & 15);
     switch (selector) {
@@ -1343,15 +1302,8 @@ void audioLogThread(void *, wait_result_t) {
         for (unsigned i = 0; i < 16; ++i) if (i != 2 && i != 4 && i != 5 && s[i] != last[i]) changed = true;
         if (!changed && (tick % 240) != 0) continue;
         memcpy(last, s, sizeof last); memcpy(lastMic, m, sizeof lastMic); memcpy(lastAmps, a, sizeof lastAmps);
-        IOLog("fuxi audio: stage %d dsp %d answers %d map %#x sent %d back %d amps %#x pll %#x err %#x smmu %#x bus %#x/%#x op %#x i2cfail %d io %#x ms %d pa %#llx\n",
-              s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], (unsigned long long)native_audio_pa);
-        {   // fuxi round 40: the plug-in side, every row: service state, user client opens/closes, calls/refused, maps/failed maps, plug-in loads
-            const ShengAudioDiag *dg = sheng_audio_diag();
-            IOLog("fuxi audio svc: state %d open %d close %d calls %d refused %d maps %d mapfail %d | hal loads %u writes %u frames %u\n",
-                  (int)native_audio_service[0], (int)native_audio_service[1], (int)native_audio_service[2], (int)native_audio_service[3],
-                  (int)native_audio_service[4], (int)native_audio_service[5], (int)native_audio_service[8], dg ? dg->loads : 0u,
-                  dg ? dg->writes : 0u, dg ? dg->frames_total : 0u);
-        }
+        IOLog("fuxi audio: stage %d dsp %d answers %d map %#x sent %d back %d amps %#x pll %#x err %#x smmu %#x bus %#x/%#x op %#x i2cfail %d io %#x ms %d pa %#llx svc=%d/%d/%d/%d/%d/%d\n",
+              s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], (unsigned long long)native_audio_pa, native_audio_service[0], native_audio_service[1], native_audio_service[2], native_audio_service[3], native_audio_service[4], native_audio_service[5]);
         for (unsigned i = 0; i < CS35_AMPS; ++i)
             IOLog("fuxi audio: amp %u @%#x devid %#x rev %#x st1 %#x st3 %#x\n", i, cs35_address(i), a[i][0], a[i][1], a[i][2], a[i][3]);
         if (m[0]) IOLog("fuxi mic: stage %d prm %d rail %#x swr %#x link %#x devs %#x id %#x/%#x efuse %#x chip %#x tx %#x va %#x int %#x ms %d\n",
@@ -1361,16 +1313,14 @@ void audioLogThread(void *, wait_result_t) {
 }  // namespace
 
 extern "C" void sheng_audio_probe(void) {
-    unsigned mode = 0;
-    // fuxi iOS 27: on by default (serve, mode 1; the command line is full); audio=0 turns it off
-    // round 25: off by default (round 24 panicked after its period buffer at 0xd0000000, unreserved on fuxi); audio=1 turns it on
-    if (!PE_parse_boot_argn("audio", &mode, sizeof mode)) mode = 1;   // fuxi round 37: on again (aligned device accesses)
+    unsigned mode = 1; // 1=serve (silent boot; pass sheng-audio=3 for 750Hz hardware test tone)
+    (void)PE_parse_boot_argn("sheng-audio", &mode, sizeof mode);
     if (!mode || mode > 15 || native_audio_stats[0]) return;
     gAudio.mode = mode;
     gAudio.toneMs = (mode & 2) ? 1500 : 0;
     gAudio.atten = 30;
-    PE_parse_boot_argn("audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
-    PE_parse_boot_argn("audio-atten", &gAudio.atten, sizeof gAudio.atten);
+    PE_parse_boot_argn("sheng-audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
+    PE_parse_boot_argn("sheng-audio-atten", &gAudio.atten, sizeof gAudio.atten);
     native_audio_stats[0] = 1;
     if (!sheng_adsp_channel || !sheng_adsp_send) {fail(1); return;}
     gAudio.lock = IOLockAlloc();
