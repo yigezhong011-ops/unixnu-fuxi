@@ -48,7 +48,7 @@ fuxi_audio_diag_resources(void)
     return 0u;
 }
 
-unsigned int
+__attribute__((weak)) unsigned int
 fuxi_modem_diag_resources(void)
 {
     return 0u;
