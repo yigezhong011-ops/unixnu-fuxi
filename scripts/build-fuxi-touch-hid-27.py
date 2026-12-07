@@ -328,10 +328,7 @@ def main():
     compile_from_record(cxx_rec, pkg / 'WifiNet.cpp', OUT / 'WifiNet.o', extra=wifi_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp', OUT / 'WifiNet.o', OUT / 'WifiNet.late.o'])
-    compile_from_record(cxx_rec, pkg / 'NetworkStackProbe.cpp', OUT / 'NetworkStackProbe.o', extra=wifi_inc, is_cpp=True)
-    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
-         '--globalize-symbol=__GLOBAL__sub_I_NetworkStackProbe.cpp', OUT / 'NetworkStackProbe.o', OUT / 'NetworkStackProbe.late.o'])
-    wifi_objects = [OUT / 'WifiProbe.o', OUT / 'WifiNet.late.o', OUT / 'NetworkStackProbe.late.o']
+    wifi_objects = [OUT / 'WifiProbe.o', OUT / 'WifiNet.late.o']
     for src in (pkg / 'MhiBoot.c', pkg / 'FuxiWifiGlue.c'):
         compile_from_record(c_rec, src, OUT / (src.stem + '.o'), extra=wifi_inc, is_cpp=False)
         wifi_objects.append(OUT / (src.stem + '.o'))
