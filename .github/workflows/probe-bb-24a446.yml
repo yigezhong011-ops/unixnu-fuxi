@@ -21,7 +21,7 @@ jobs:
       - name: install ipsw + 7zz (Linux x64)
         run: |
           set -e
-          URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if 'linux_x86_64.tar.gz' in a['name'] and 'extras' not in a['name']))")
+          URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if a['name'].startswith('ipsw_') and 'linux_x86_64.tar.gz' in a['name'] and 'extras' not in a['name']))")
           curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
           mkdir -p /tmp/ipsw_dir && tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw_dir && sudo install -m 755 "$(find /tmp/ipsw_dir -name ipsw -type f | head -n 1)" /usr/local/bin/ipsw
           ipsw version
