@@ -1,0 +1,274 @@
+name: build-appleid-userland
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or commit containing package/FuxiAppleID.mm and package/fuxi-fpengine.mm'
+        required: false
+        default: 'ios27-stage8-unified'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'ios27-stage8-unified' }}
+
+      - name: Verify toolchain & install ninja
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "IOS_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "iPhoneOS SDK: $SDK"
+          xcrun clang++ --version
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Build libFuxiAppleID.dylib (arm64e iOS)
+        run: |
+          set -euo pipefail
+          mkdir -p out work
+          cat > work/libMobileGestalt.tbd <<'EOF'
+          --- !tapi-tbd
+          tbd-version:     4
+          targets:         [ arm64-ios, arm64e-ios ]
+          install-name:    '/usr/lib/libMobileGestalt.dylib'
+          exports:
+            - targets:         [ arm64-ios, arm64e-ios ]
+              symbols:         [ _MGCopyAnswer ]
+          ...
+          EOF
+
+          xcrun clang++ -target arm64e-apple-ios17.0 -isysroot "$IOS_SDK" \
+            -dynamiclib -O2 -g0 -Wall -Wextra -fobjc-arc \
+            -Wl,-not_for_dyld_shared_cache \
+            -install_name /usr/lib/libFuxiAppleID.dylib \
+            package/FuxiAppleID.mm \
+            work/libMobileGestalt.tbd \
+            -framework Foundation -framework Security \
+            -o out/libFuxiAppleID.dylib
+          chmod 755 out/libFuxiAppleID.dylib
+
+          codesign --force --sign - --pagesize 4096 \
+            --identifier org.unixnu.fuxi.appleid \
+            out/libFuxiAppleID.dylib
+
+          lipo -info out/libFuxiAppleID.dylib
+          codesign -dvvv out/libFuxiAppleID.dylib 2>&1 | grep -E 'Identifier|CDHash|Page size'
+
+      - name: Clone & patch Unicorn v2.1.1 (iOS arm64 strict W^X mprotect)
+        run: |
+          set -euo pipefail
+          git clone --branch 2.1.1 --depth 1 https://github.com/unicorn-engine/unicorn.git work/unicorn-src
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # 1. qemu/include/qemu/osdep.h: disable USE_MAP_JIT & HAVE_SPRR
+          p1 = Path('work/unicorn-src/qemu/include/qemu/osdep.h')
+          s1 = p1.read_text()
+          old1 = '#if defined(__APPLE__) && defined(HAVE_PTHREAD_JIT_PROTECT) && (defined(__arm__) || defined(__aarch64__))
+#define USE_MAP_JIT
+#endif'
+          assert old1 in s1, 'osdep.h anchor missing'
+          s1 = s1.replace(old1, '/* iOS SM8550: MAP_JIT returns EINVAL and no Apple SPRR */
+#undef USE_MAP_JIT
+#undef HAVE_SPRR', 1)
+          p1.write_text(s1)
+
+          # 2. qemu/accel/tcg/translate-all.c: 32MiB buffer, RW mmap, unconditional tb_exec_unlock, strict W^X mprotect
+          p2 = Path('work/unicorn-src/qemu/accel/tcg/translate-all.c')
+          s2 = p2.read_text()
+          assert '#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)' in s2, 'buf size anchor missing'
+          s2 = s2.replace('#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)', '#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (32 * MiB)', 1)
+
+          old_prot = '    int prot = PROT_WRITE | PROT_READ | PROT_EXEC;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;'
+          assert old_prot in s2, 'alloc_code_gen_buffer prot anchor missing'
+          s2 = s2.replace(old_prot, '    int prot = PROT_WRITE | PROT_READ;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;', 1)
+
+          old_unlock = '#ifdef HAVE_PTHREAD_JIT_PROTECT
+    tb_exec_unlock(cpu->uc);
+#endif'
+          assert old_unlock in s2, 'tb_gen_code unlock anchor missing'
+          s2 = s2.replace(old_unlock, '    tb_exec_unlock(cpu->uc);', 1)
+
+          old_change = '''#if defined(__APPLE__) && defined(HAVE_PTHREAD_JIT_PROTECT) && defined(HAVE_SPRR) && (defined(__arm__) || defined(__aarch64__))
+static bool tb_exec_is_locked(struct uc_struct *uc)
+{
+    return uc->current_executable;
+}
+
+static void tb_exec_change(struct uc_struct *uc, bool executable)
+{
+    assert(uc->current_executable == thread_executable());
+    if (uc->current_executable != executable) {
+        jit_write_protect(executable);
+        uc->current_executable = executable;
+        assert(
+            executable == thread_executable()
+        );
+    }
+}
+#else /* not needed on non-Darwin platforms */
+static bool tb_exec_is_locked(struct uc_struct *uc)
+{
+    return false;
+}
+
+static void tb_exec_change(struct uc_struct *uc, bool locked) {}
+#endif'''
+          new_change = '''static bool tb_exec_is_locked(struct uc_struct *uc)
+{
+    return uc->current_executable;
+}
+
+static void tb_exec_change(struct uc_struct *uc, bool executable)
+{
+    TCGContext *tcg_ctx = uc->tcg_ctx;
+    if (!tcg_ctx || !tcg_ctx->code_gen_buffer || !tcg_ctx->code_gen_buffer_size) {
+        return;
+    }
+    if (uc->current_executable != executable) {
+        int prot = executable ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE);
+        mprotect(tcg_ctx->code_gen_buffer, tcg_ctx->code_gen_buffer_size, prot);
+        uc->current_executable = executable;
+    }
+}'''
+          assert old_change in s2, 'tb_exec_change anchor missing'
+          s2 = s2.replace(old_change, new_change, 1)
+          p2.write_text(s2)
+
+          # 3. qemu/accel/tcg/cpu-exec.c: tb_exec_unlock before tb_add_jump
+          p3 = Path('work/unicorn-src/qemu/accel/tcg/cpu-exec.c')
+          s3 = p3.read_text()
+          old3 = '    if (last_tb) {
+        tb_add_jump(last_tb, tb_exit, tb);
+    }'
+          assert old3 in s3, 'cpu-exec.c tb_add_jump anchor missing'
+          s3 = s3.replace(old3, '    if (last_tb) {
+        tb_exec_unlock(cpu->uc);
+        tb_add_jump(last_tb, tb_exit, tb);
+    }', 1)
+          p3.write_text(s3)
+          print('All 3 Unicorn W^X patches applied cleanly.')
+          PY
+
+      - name: Cross-compile libunicorn_all.a (standard arm64 iOS, no PAC)
+        run: |
+          set -euo pipefail
+          cat > work/ios-arm64-clang <<'EOF'
+          #!/bin/bash
+          args=()
+          skip_next=0
+          for a in "$@"; do
+            if [ "$skip_next" -eq 1 ]; then
+              skip_next=0
+              continue
+            fi
+            case "$a" in
+              -m64|-mcx16) continue ;;
+              -arch) skip_next=1; continue ;;
+              -mmacosx-version-min=*) continue ;;
+              *) args+=("$a") ;;
+            esac
+          done
+          exec xcrun clang -target arm64-apple-ios17.0 -isysroot "$IOS_SDK" "${args[@]}"
+          EOF
+          chmod +x work/ios-arm64-clang
+
+          cmake -S work/unicorn-src -B work/unicorn-ios-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$PWD/work/ios-arm64-clang" \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DUNICORN_ARCH="aarch64;x86" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DUNICORN_BUILD_TESTS=OFF \
+            -DUNICORN_INSTALL=OFF
+
+          grep -q 'HOST_AARCH64 1' work/unicorn-ios-build/config-host.h || echo '#define HOST_AARCH64 1' >> work/unicorn-ios-build/config-host.h
+          echo '#undef HAVE_SPRR' >> work/unicorn-ios-build/config-host.h
+          echo '#undef HAVE_PTHREAD_JIT_PROTECT' >> work/unicorn-ios-build/config-host.h
+
+          ninja -C work/unicorn-ios-build -j"$(sysctl -n hw.ncpu)"
+
+          ls -la work/unicorn-ios-build/*.a
+          libtool -static -o work/unicorn-ios-build/libunicorn_all.a \
+            work/unicorn-ios-build/libunicorn-static.a \
+            work/unicorn-ios-build/libunicorn-common.a \
+            work/unicorn-ios-build/libaarch64-softmmu.a \
+            work/unicorn-ios-build/libx86_64-softmmu.a
+          lipo -info work/unicorn-ios-build/libunicorn_all.a
+
+      - name: Build & sign fuxi-fpengine (standard arm64 iOS, no PAC)
+        run: |
+          set -euo pipefail
+          xcrun clang++ -target arm64-apple-ios17.0 -isysroot "$IOS_SDK" \
+            -std=c++17 -O2 -g0 -fobjc-arc \
+            -I work/unicorn-src/include \
+            package/fuxi-fpengine.mm \
+            work/unicorn-ios-build/libunicorn_all.a \
+            -framework Foundation -lpthread \
+            -o out/fuxi-fpengine
+          chmod 755 out/fuxi-fpengine
+
+          cat > work/fpengine-ent.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.private.security.no-container</key><true/>
+            <key>dynamic-codesigning</key><true/>
+            <key>com.apple.security.cs.allow-jit</key><true/>
+            <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+          </dict></plist>
+          EOF
+
+          codesign --force --sign - --pagesize 4096 \
+            --identifier org.unixnu.fuxi.fpengine \
+            --entitlements work/fpengine-ent.plist \
+            out/fuxi-fpengine
+
+          lipo -info out/fuxi-fpengine
+          codesign -dvvv out/fuxi-fpengine 2>&1 | grep -E 'Identifier|CDHash|Page size'
+
+      - name: Generate manifest (sha256 + CDHash)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, re, subprocess
+          from pathlib import Path
+
+          out = Path('out')
+          manifest = {}
+          for name in ['libFuxiAppleID.dylib', 'fuxi-fpengine']:
+            p = out / name
+            sha = hashlib.sha256(p.read_bytes()).hexdigest()
+            cs = subprocess.run(['codesign', '-dvvv', str(p)], capture_output=True, text=True).stderr
+            m_id = re.search(r'^Identifier=(.+)$', cs, re.M)
+            m_cd = re.search(r'^CDHash=([0-9a-fA-F]+)$', cs, re.M)
+            lipo = subprocess.run(['lipo', '-info', str(p)], capture_output=True, text=True).stdout.strip()
+            manifest[name] = {
+              'size': p.stat().st_size,
+              'sha256': sha,
+              'identifier': m_id.group(1) if m_id else '',
+              'cdhash': m_cd.group(1) if m_cd else '',
+              'lipo': lipo,
+            }
+          (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload appleid-userland artifact (MIT binaries only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: appleid-userland
+          path: |
+            out/libFuxiAppleID.dylib
+            out/fuxi-fpengine
+            out/manifest.json
+          retention-days: 14
