@@ -21,6 +21,11 @@ on:
         description: "Fast path: skip XNU/UEFI build and only build userdata-root-sparse.img against pinned policies"
         type: boolean
         default: false
+      runner:
+        description: "Runner label (macos-26 queues often; macos-15-intel is the fallback)"
+        type: choice
+        options: ["macos-26", "macos-15-intel"]
+        default: "macos-26"
 
 permissions:
   contents: read
@@ -31,7 +36,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
