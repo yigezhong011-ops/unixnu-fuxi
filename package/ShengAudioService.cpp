@@ -9,6 +9,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
+#include <pexpert/pexpert.h>
 #include "ShengAudioAbi.h"
 
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);   // retained; null when absent
@@ -77,6 +78,11 @@ public:
         // iOS's audio server is sandboxed against unknown user clients; the kernel lets these processes open this service.
         setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd");
         setProperty("IOUserClientClass", "ShengAudioUserClient");
+        // fuxi haptics step 2 (2026-12-08): fuxi-hap-hal=1 lets the HAL plug-in publish its "Actuator" device (VirtualAudio's haptic VAD)
+        // and forward the haptic stream's envelope to ShengAudioSetHaptic. Read by the plug-in once, at Initialize; default 0 (off).
+        uint32_t hapHal = 0;
+        PE_parse_boot_argn("fuxi-hap-hal", &hapHal, sizeof hapHal);
+        setProperty("FuxiHapHal", hapHal, 32);
         registerService();
         return true;
     }

@@ -26,6 +26,19 @@ enum {kPlugIn = kAudioObjectPlugInObject, kDevice = 2, kOutStream = 3, kInStream
 // creates the device. A mute and a volume control for output element 4: the mute is the output mute, the volume shares the main one.
 enum {kMute4 = 6, kVolume4 = 7, kLastObject = kVolume4};
 static int isControl(AudioObjectID o) {return o == kVolume || o == kMute4 || o == kVolume4;}
+// fuxi haptics step 2 (2026-12-08): VirtualAudio's device factory makes Device_Actuator_Aspen (the haptic VAD, "VAD_Actuator") for a
+// HAL device whose UID is "Actuator"; on an iPhone that is the Taptic Engine, driven as a mono audio output. This plug-in publishes one
+// (objects 8 and 9) only when the kernel service carries FuxiHapHal != 0 (boot-arg fuxi-hap-hal=1, read once at Initialize); otherwise
+// every answer of the plug-in is what it was before. The stream's envelope goes to the PM8550B LRA through ShengAudioSetHaptic, from a
+// worker thread: the IO thread only stores the request and signals, so the kernel's SPMI writes never stall the audio server's IO cycle.
+enum {kActDevice = 8, kActStream = 9};
+#define kActDeviceUID "Actuator"
+static int gHapHal;                       // 1: the Actuator device exists (fixed after Initialize)
+static int gHapHalWanted;                 // the service's FuxiHapHal, as last read by connectService
+static UInt32 gActIoUsers;
+static uint64_t gActOrigin;               // host time of the Actuator timeline's sample 0
+static UInt64 gActSeed;
+static int isActObject(AudioObjectID o) {return gHapHal && (o == kActDevice || o == kActStream);}
 #define kPlugInBundleID "org.unixnu.sheng.audio"
 // fuxi (iPhone15,2 identity): the UID of the built-in AOP audio device of iPhone 14 Pro, through which VirtualAudio's D73 routing database
 // builds its built-in ports (speaker, receiver, mics: "AOP Audio-1" at VirtualAudio 0x20b90, 0x443b0, 0x56694 PortUtilities.cpp,
@@ -87,12 +100,64 @@ static int connectService(void) {
     }
     ShengAudioControl *c = control;
     if (c->magic != SHENG_AUDIO_MAGIC || c->version != SHENG_AUDIO_VERSION) {IOServiceClose(gConnect); gConnect = 0; return -1;}
+    {   // fuxi haptics: the kernel's fuxi-hap-hal switch (see kActDevice); read again from the service on the connect path
+        io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(SHENG_AUDIO_CLASS));
+        CFTypeRef v = svc ? IORegistryEntryCreateCFProperty(svc, CFSTR("FuxiHapHal"), kCFAllocatorDefault, 0) : NULL;
+        SInt32 on = 0;
+        if (v && CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)v, kCFNumberSInt32Type, &on);
+        if (v) CFRelease(v);
+        if (svc) IOObjectRelease(svc);
+        gHapHalWanted = on != 0;
+    }
     gOut = out; gIn = in; gControl = c;
     gHostTicksPerFrame = (Float64)c->ticks_per_frame_q32 / 4294967296.0;
     setHostClock();
     return 0;
 }
 static kern_return_t call(uint32_t selector) {return gConnect ? IOConnectCallScalarMethod(gConnect, selector, NULL, 0, NULL, NULL) : KERN_FAILURE;}
+
+// ---- Haptics (fuxi, Actuator device) ---------------------------------------------------------------------------------------------
+// The IO thread folds each Actuator write into one request (amplitude 0..127 of the PM8550B direct-play pattern, duration in ms) and
+// signals; this thread hands it to the kernel (ShengAudioSetHaptic -> fuxi_haptics_set, which may spend ~3 ms on SPMI at a start).
+// A newer request replaces an unsent one. [0] requests sent, [1] kernel refusals, [2] IO writes with sound, [3] last amplitude.
+static semaphore_t gHapSem;
+static _Atomic uint32_t gHapReq;          // amp << 16 | ms, 0 = none pending
+static volatile uint32_t gHapStats[4];
+static void *hapticWorker(void *arg) {
+    (void)arg;
+    pthread_setname_np("ShengAudio.haptics");
+    for (;;) {
+        semaphore_wait(gHapSem);
+        const uint32_t req = atomic_exchange(&gHapReq, 0u);
+        if (!req || !gConnect) continue;
+        const uint64_t in[2] = {req >> 16, req & 0xffffu};
+        if (IOConnectCallScalarMethod(gConnect, ShengAudioSetHaptic, in, 2, NULL, NULL) != KERN_SUCCESS) gHapStats[1] += 1;
+        gHapStats[0] += 1;
+        gHapStats[3] = (uint32_t)in[0];
+    }
+    return NULL;
+}
+static int startHapticWorker(void) {
+    if (semaphore_create(mach_task_self(), &gHapSem, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) return -1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, hapticWorker, NULL)) return -1;
+    pthread_detach(t);
+    return 0;
+}
+// One Actuator IO write: the peak of the block is the drive level; the request lasts the block plus 6 ms, so back-to-back blocks of a
+// continuous pattern keep the LRA playing and a lone tap stops on the kernel's deadline. Blocks under 2 % full scale are silence.
+static void hapticBlock(const Float32 *src, UInt32 frames) {
+    Float32 peak = 0;
+    for (UInt32 i = 0; i < frames; ++i) {const Float32 v = fabsf(src[i]); if (v > peak) peak = v;}
+    if (peak < 0.02f) return;
+    uint32_t amp = (uint32_t)(fminf(peak, 1.0f) * 127.0f + 0.5f);
+    if (amp < 1) amp = 1;
+    uint32_t ms = (uint32_t)((UInt64)frames * 1000u / (UInt64)kRate) + 6u;
+    if (ms > 250u) ms = 250u;
+    gHapStats[2] += 1;
+    atomic_store(&gHapReq, amp << 16 | ms);
+    semaphore_signal(gHapSem);
+}
 
 // CoreAudio's host clock frequency is a constant of 24 MHz (Apple's timer) that its IO clock and IO thread read directly; this board's timer
 // runs at 19.2 MHz, so the audio server's IO cycles came 25 % late (i546), and each recording fell silent from about 1.0 to 1.8 s until its
@@ -151,6 +216,11 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
     const int connected = connectService();
     pthread_mutex_unlock(&gLock);
     os_log_error(OS_LOG_DEFAULT, "ShengAudio: loaded, service %{public}s", connected ? "not connected" : "connected");
+    // fuxi haptics: the device list is fixed from here on; without the service now, there is no Actuator device for this server's life.
+    if (!connected && gHapHalWanted && startHapticWorker() == 0) {
+        gHapHal = 1;
+        os_log_error(OS_LOG_DEFAULT, "ShengAudio: Actuator device published (fuxi-hap-hal)");
+    }
     if (gControl) {
         ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
         diag->loads += 1;
@@ -188,7 +258,10 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o
            ((o == kOutStream || o == kInStream) && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat ||
                                                      a->mSelector == kAudioStreamPropertyIsActive)) ||
            (o == kDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) ||
-           (o == kDevice && a->mSelector == kFuxiDevicePropertyMute && a->mScope == kAudioObjectPropertyScopeOutput);
+           (o == kDevice && a->mSelector == kFuxiDevicePropertyMute && a->mScope == kAudioObjectPropertyScopeOutput) ||
+           (isActObject(o) && o == kActStream && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat ||
+                                                  a->mSelector == kAudioStreamPropertyIsActive)) ||
+           (isActObject(o) && o == kActDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate);
     return HasProperty(d, o, pid, a) ? 0 : kAudioHardwareUnknownPropertyError;
 }
 
@@ -242,6 +315,13 @@ static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a
         return size >= sizeof(Float64) && *(const Float64 *)data == kRate ? 0 : kAudioDeviceUnsupportedFormatError;
     // The audio server turns streams it does not use off and on (i530); both streams stay running, so this only acknowledges it.
     if ((o == kOutStream || o == kInStream) && a->mSelector == kAudioStreamPropertyIsActive) return size >= sizeof(UInt32) ? 0 : kAudioHardwareBadPropertySizeError;
+    if (isActObject(o) && o == kActStream && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat)) {
+        const AudioStreamBasicDescription *f = data;
+        return size >= sizeof *f && f->mSampleRate == kRate && f->mChannelsPerFrame == 1u ? 0 : kAudioDeviceUnsupportedFormatError;
+    }
+    if (isActObject(o) && o == kActStream && a->mSelector == kAudioStreamPropertyIsActive) return size >= sizeof(UInt32) ? 0 : kAudioHardwareBadPropertySizeError;
+    if (isActObject(o) && o == kActDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate)
+        return size >= sizeof(Float64) && *(const Float64 *)data == kRate ? 0 : kAudioDeviceUnsupportedFormatError;
     return kAudioHardwareUnknownPropertyError;
 }
 
@@ -269,7 +349,8 @@ static OSStatus GetPropertyDataSize(AudioServerPlugInDriverRef d, AudioObjectID 
 
 static UInt32 objects(AudioObjectID o, AudioObjectPropertyScope scope, AudioObjectID *list) {
     UInt32 n = 0;
-    if (o == kPlugIn) list[n++] = kDevice;
+    if (o == kPlugIn) {list[n++] = kDevice; if (gHapHal) list[n++] = kActDevice;}
+    else if (isActObject(o) && o == kActDevice) {if (scope != kAudioObjectPropertyScopeInput) list[n++] = kActStream;}
     else if (o == kDevice) {
         if (scope != kAudioObjectPropertyScopeInput) list[n++] = kOutStream;
         if (scope != kAudioObjectPropertyScopeOutput) list[n++] = kInStream;
@@ -283,8 +364,8 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
     const AudioObjectPropertySelector s = a->mSelector;
     // Lists every object answers, empty here: custom properties ('cust'), and on the plug-in its boxes and clock devices. The audio
     // server's device manager reads them for each new device and drops a device whose answer is an unknown-property error (i525).
-    if (o <= kLastObject && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
-        s == kAudioPlugInPropertyClockDeviceList) && o == kPlugIn) || ((s == 'taps') && (o == kOutStream || o == kInStream)))) {
+    if ((o <= kLastObject || isActObject(o)) && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
+        s == kAudioPlugInPropertyClockDeviceList) && o == kPlugIn) || ((s == 'taps') && (o == kOutStream || o == kInStream || o == kActStream)))) {
         *outDataSize = 0;
         return 0;
     }
@@ -298,10 +379,13 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioObjectPropertyOwnedObjects:
         case kAudioPlugInPropertyDeviceList: {
             if (inDataSize < sizeof(AudioObjectID)) {*outDataSize = 0; return 0;}
-            ((AudioObjectID *)outData)[0] = kDevice; *outDataSize = sizeof(AudioObjectID); return 0;
+            ((AudioObjectID *)outData)[0] = kDevice; *outDataSize = sizeof(AudioObjectID);
+            if (gHapHal && inDataSize >= 2 * sizeof(AudioObjectID)) {((AudioObjectID *)outData)[1] = kActDevice; *outDataSize = 2 * sizeof(AudioObjectID);}
+            return 0;
         }
         case kAudioPlugInPropertyTranslateUIDToDevice: {
             CFStringRef uid = qs >= sizeof(CFStringRef) ? *(const CFStringRef *)q : NULL;
+            if (gHapHal && uid && CFStringCompare(uid, CFSTR(kActDeviceUID), 0) == kCFCompareEqualTo) REPLY(AudioObjectID, kActDevice);
             REPLY(AudioObjectID, uid && CFStringCompare(uid, CFSTR(kDeviceUID), 0) == kCFCompareEqualTo ? kDevice : kAudioObjectUnknown);
         }
         case kAudioPlugInPropertyResourceBundle: REPLY_STR("");
@@ -441,6 +525,92 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioLevelControlPropertyConvertDecibelsToScalar:
             if (inDataSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
             *(Float32 *)outData = toScalar(*(Float32 *)outData); *outDataSize = sizeof(Float32); return 0;
+        default: return kAudioHardwareUnknownPropertyError;
+        }
+    // fuxi haptics: the Actuator device (output only, one mono stream, no controls), answered like the Codec device where the audio
+    // server asks the same private properties of every device.
+    case kActDevice:
+        if (!gHapHal) return kAudioHardwareBadObjectError;
+        switch (s) {
+        case kAudioObjectPropertyBaseClass: REPLY(AudioClassID, kAudioObjectClassID);
+        case kAudioObjectPropertyClass: REPLY(AudioClassID, kAudioDeviceClassID);
+        case kAudioObjectPropertyOwner: REPLY(AudioObjectID, kPlugIn);
+        case kAudioObjectPropertyName: REPLY_STR("Actuator");
+        case kAudioObjectPropertyManufacturer: REPLY_STR("UniXNU");
+        case kAudioDevicePropertyDeviceUID: REPLY_STR(kActDeviceUID);
+        case kAudioDevicePropertyModelUID: REPLY_STR("ShengActuatorModel");
+        case kAudioObjectPropertyModelName: REPLY_STR("Actuator");
+        case kAudioObjectPropertySerialNumber: REPLY_STR("0002");
+        case kAudioObjectPropertyFirmwareVersion: REPLY_STR("1.0");
+        case kAudioObjectPropertyIdentify: REPLY(UInt32, 0);
+        case 'accs': REPLY(UInt32, 0);
+        case 'auto': REPLY(UInt32, 0);
+        case 'dpel': REPLY(UInt32, 1);
+        case 'cfsz': REPLY(UInt32, SHENG_AUDIO_PERIOD_FRAMES);
+        case kAudioObjectPropertyElementName: REPLY_STR("");
+        case kAudioDevicePropertyConfigurationApplication: REPLY_STR("com.apple.Preferences");
+        case kAudioDevicePropertyTransportType: REPLY(UInt32, kAudioDeviceTransportTypeBuiltIn);
+        case kAudioDevicePropertyRelatedDevices: REPLY(AudioObjectID, kActDevice);
+        case kAudioDevicePropertyClockDomain: REPLY(UInt32, 0);
+        case kAudioDevicePropertyDeviceIsAlive: REPLY(UInt32, 1);
+        case kAudioDevicePropertyDeviceIsRunning: REPLY(UInt32, gActIoUsers > 0);
+        // Never a default (system) device: only VirtualAudio's haptic VAD routes here.
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice: REPLY(UInt32, 0);
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: REPLY(UInt32, 0);
+        case kAudioDevicePropertyLatency: REPLY(UInt32, 0);
+        case kAudioDevicePropertySafetyOffset: REPLY(UInt32, SHENG_AUDIO_PERIOD_FRAMES);
+        case kAudioDevicePropertyNominalSampleRate: REPLY(Float64, kRate);
+        case kAudioDevicePropertyAvailableNominalSampleRates: REPLY(AudioValueRange, ((AudioValueRange){kRate, kRate}));
+        case kAudioDevicePropertyIsHidden: REPLY(UInt32, 0);
+        case kAudioDevicePropertyZeroTimeStampPeriod: REPLY(UInt32, kZeroPeriod);
+        case kAudioDevicePropertyClockIsStable: REPLY(UInt32, 1);
+        case kAudioDevicePropertyClockAlgorithm: REPLY(UInt32, kAudioDeviceClockAlgorithmRaw);
+        case kAudioDevicePropertyPreferredChannelsForStereo: {
+            if (inDataSize < 2 * sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+            ((UInt32 *)outData)[0] = 1; ((UInt32 *)outData)[1] = 1;
+            *outDataSize = 2 * sizeof(UInt32); return 0;
+        }
+        case kAudioDevicePropertyPreferredChannelLayout: {
+            const UInt32 bytes = (UInt32)(offsetof(AudioChannelLayout, mChannelDescriptions) + sizeof(AudioChannelDescription));
+            if (inDataSize < bytes) return kAudioHardwareBadPropertySizeError;
+            AudioChannelLayout *l = outData;
+            memset(l, 0, bytes);
+            l->mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
+            l->mNumberChannelDescriptions = 1;
+            l->mChannelDescriptions[0].mChannelLabel = kAudioChannelLabel_Mono;
+            *outDataSize = bytes; return 0;
+        }
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioDevicePropertyStreams: {
+            AudioObjectID list[2];
+            const UInt32 n = objects(kActDevice, a->mScope, list);
+            if (n && inDataSize >= sizeof(AudioObjectID)) {((AudioObjectID *)outData)[0] = list[0]; *outDataSize = sizeof(AudioObjectID);}
+            else *outDataSize = 0;
+            return 0;
+        }
+        case kAudioObjectPropertyControlList: *outDataSize = 0; return 0;
+        default: return kAudioHardwareUnknownPropertyError;
+        }
+    case kActStream:
+        if (!gHapHal) return kAudioHardwareBadObjectError;
+        switch (s) {
+        case kAudioObjectPropertyBaseClass: REPLY(AudioClassID, kAudioObjectClassID);
+        case kAudioObjectPropertyClass: REPLY(AudioClassID, kAudioStreamClassID);
+        case kAudioObjectPropertyOwner: REPLY(AudioObjectID, kActDevice);
+        case kAudioObjectPropertyName: REPLY_STR("Actuator");
+        case kAudioObjectPropertyOwnedObjects: *outDataSize = 0; return 0;
+        case kAudioStreamPropertyIsActive: REPLY(UInt32, 1);
+        case kAudioStreamPropertyDirection: REPLY(UInt32, 0);
+        case kAudioStreamPropertyTerminalType: REPLY(UInt32, kAudioStreamTerminalTypeSpeaker);
+        case kAudioStreamPropertyStartingChannel: REPLY(UInt32, 1);
+        case kAudioStreamPropertyLatency: REPLY(UInt32, 0);
+        case kAudioStreamPropertyVirtualFormat:
+        case kAudioStreamPropertyPhysicalFormat: REPLY(AudioStreamBasicDescription, format(1));
+        case kAudioStreamPropertyAvailableVirtualFormats:
+        case kAudioStreamPropertyAvailablePhysicalFormats: {
+            AudioStreamRangedDescription r = {format(1), {kRate, kRate}};
+            REPLY(AudioStreamRangedDescription, r);
+        }
         default: return kAudioHardwareUnknownPropertyError;
         }
     default:
@@ -867,6 +1037,12 @@ __attribute__((constructor)) static void watchAudioServerMG(void) {_dyld_registe
 // ---- IO ----------------------------------------------------------------------------------------------------------------------------
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
+    if (isActObject(o) && o == kActDevice) {   // fuxi haptics: its own timeline; the speaker's rings and service are not touched
+        pthread_mutex_lock(&gLock);
+        if (gActIoUsers++ == 0) {gActOrigin = mach_absolute_time(); gActSeed++;}
+        pthread_mutex_unlock(&gLock);
+        return 0;
+    }
     if (o != kDevice) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     OSStatus r = 0;
@@ -890,6 +1066,12 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
 }
 static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
+    if (isActObject(o) && o == kActDevice) {
+        pthread_mutex_lock(&gLock);
+        if (gActIoUsers) --gActIoUsers;
+        pthread_mutex_unlock(&gLock);
+        return 0;
+    }
     if (o != kDevice) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     if (gIoUsers && --gIoUsers == 0) {call(ShengAudioStopOutput); call(ShengAudioStopInput);}
@@ -897,7 +1079,16 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     return 0;
 }
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client, Float64 *sampleTime, UInt64 *hostTime, UInt64 *seed) {
-    (void)d; (void)o; (void)client;
+    (void)d; (void)client;
+    if (isActObject(o) && o == kActDevice) {   // fuxi haptics: a plain host-clock timeline from StartIO, one stamp per kZeroPeriod frames
+        const uint64_t now = mach_absolute_time(), origin = gActOrigin;
+        const Float64 period = gHostTicksPerFrame * kZeroPeriod;
+        const uint64_t wraps = now > origin ? (uint64_t)((Float64)(now - origin) / period) : 0;
+        *sampleTime = (Float64)(wraps * kZeroPeriod);
+        *hostTime = origin + (uint64_t)((Float64)wraps * period);
+        *seed = gActSeed;
+        return 0;
+    }
     if (!gControl) return kAudioHardwareNotRunningError;
     uint32_t seq;
     uint64_t anchor;
@@ -912,7 +1103,8 @@ static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, 
     return 0;
 }
 static OSStatus WillDoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client, UInt32 op, Boolean *will, Boolean *inPlace) {
-    (void)d; (void)o; (void)client;
+    (void)d; (void)client;
+    if (isActObject(o) && o == kActDevice) {*will = op == kAudioServerPlugInIOOperationWriteMix; *inPlace = true; return 0;}
     *will = op == kAudioServerPlugInIOOperationWriteMix || op == kAudioServerPlugInIOOperationReadInput;
     *inPlace = true;
     return 0;
@@ -945,7 +1137,11 @@ static void noteThread(ShengAudioDiag *diag) {
 static inline int16_t toS16(Float32 v) {v *= 32767.0f; return (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);}
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, AudioObjectID stream, UInt32 client, UInt32 op, UInt32 frames,
                               const AudioServerPlugInIOCycleInfo *info, void *main, void *secondary) {
-    (void)d; (void)o; (void)client; (void)secondary;
+    (void)d; (void)client; (void)secondary;
+    if (isActObject(o) && o == kActDevice) {   // fuxi haptics: never reaches the speaker ring
+        if (op == kAudioServerPlugInIOOperationWriteMix && stream == kActStream && main) hapticBlock((const Float32 *)main, frames);
+        return 0;
+    }
     if (!gControl) return 0;
     // The play position now, on the timeline GetZeroTimeStamp gives the audio server.
     const uint64_t host = mach_absolute_time(), anchor = gControl->out_anchor_host;

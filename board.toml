@@ -113,6 +113,16 @@ text_fixups = [
   # routed to the speaker without protection (audiomxd crash loop, stuck Apple logo). Its branch to that path (0x173350 cbnz) is removed.
   # round 62: with the check skipped, Playback then demands HAL-owned read-only volume (kHardwareOnlyReadOnly, the HAL speaker protection's
   # volume mode) and throws a precondition failure; that comparison's branch to the throw (0x1464e0 b.ne) is removed too.
+  # fuxi haptics step 1 (Claude 2026-12-08): with acoustic-id 8023 back, the four speaker-protection fixups above are restored as in round 94.
+  "VirtualAudio,1460b4,73170036,1f2003d5",
+  "VirtualAudio,10e6e4,000600b7,30000014",
+  "VirtualAudio,35ae74,c0010036,1f2003d5",
+  "VirtualAudio,173350,801d0035,1f2003d5",
+  # VirtualAudio 0x31c330 caches "spatial/cinematic recording capable" = helper() && (acoustic-id >> 4) > 500; 8023 >> 4 = 501, so with
+  # acoustic-id 8023 RoutingSettings_N71 (0x395c54, called from 0x1a13f0) builds the spatial-recording subport and throws
+  # "cinematicRecordingDSPList && Need a valid DSP config for spatial recording" (0x395e10, the round 94 silence). Its cached load
+  # (0x31c354 ldrb w0,[x19,#0x590]) becomes mov w0,#0: all three callers take Apple's "not capable" path (subport nullptr).
+  "VirtualAudio,31c354,60425639,00008052",
   # merged from Mrioosts/UniXNU-fuxi (549ed16, f11809b): the keyboard's dictation availability notification loop
   # (100% CPU / 1 GB on every keyboard open). UIKitCore -[UIKeyboardInputModeController isDictationLanguageEnabled:]: tbnz -> b.
   "dyld_shared_cache_arm64e.01,4c8e65c,17010037,08000014",

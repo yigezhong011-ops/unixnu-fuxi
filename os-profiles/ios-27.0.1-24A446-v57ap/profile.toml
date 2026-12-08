@@ -74,6 +74,18 @@ amfi-only-platform-code = 1
 [adt.product.bytes]
 "product-id" = "17af4e7fd5db10aeff272d7e6f43e9e8cb96c1ad"
 
+# fuxi haptics step 1 (Claude 2026-12-08): /product/audio acoustic-id, MobileGestalt's AcousticID (round 47). VirtualAudio reads its tuning
+# directory from it (/System/Library/Audio/Tunings/AID8023, the only one on 24A446) and the Actuator VAD's graphs with it. Removed in
+# 7a8675f because of the cinematicRecordingDSPList throw; board.toml's VirtualAudio 0x31c354 fixup now takes that path out.
+[adt.product.audio.u32]
+"acoustic-id" = 8023
+
+# fuxi round 94: /product/haptics so MobileGestalt answers DeviceSupportsHaptics=true and CoreHaptics/VirtualAudio routes to Actuator.
+[adt.product.haptics.u32]
+"closed-loop" = 1
+"supports-3rd-party-haptics" = 1
+"power-control-features" = 2
+
 
 [payload.adt]
 "chip_id" = "8150"
