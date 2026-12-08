@@ -6,8 +6,8 @@ on:
     paths: ['.github/workflows/probe-bb-24a446.yml']
 jobs:
   probe:
-    runs-on: macos-14
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,8 +18,17 @@ jobs:
           ref: e6363b89b1dfa90770da61033a337e2fd5e81680
           path: UniXNU
           fetch-depth: 1
-      - name: install ipsw tool
-        run: brew install blacktop/tap/ipsw
+      - name: install ipsw + 7zz (Linux x64)
+        run: |
+          set -e
+          URL=$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if 'linux_x86_64.tar.gz' in a['name'] and 'extras' not in a['name']))")
+          curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
+          sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
+          ipsw version
+          curl -fsSL https://www.7-zip.org/a/7z2409-linux-x64.tar.xz -o /tmp/7z.tar.xz
+          tar -xJf /tmp/7z.tar.xz -C /tmp 7zz
+          sudo mv /tmp/7zz /usr/local/bin/7zz
+          7zz --help | head -n 3
       - name: decrypt 24A446 DMGs
         working-directory: UniXNU-fuxi
         run: |
@@ -28,10 +37,17 @@ jobs:
         run: |
           set +e
           CRYPTEX_DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-69319-711.dmg' 2>/dev/null | head -n 1)
+          echo "CRYPTEX_DMG=$CRYPTEX_DMG"
           test -n "$CRYPTEX_DMG" || exit 1
-          rm -rf /tmp/ios27cryptex /tmp/bb_dylibs && mkdir -p /tmp/ios27cryptex /tmp/bb_dylibs
-          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27cryptex "$CRYPTEX_DMG" >/dev/null
-          DSC="/tmp/ios27cryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+          mkdir -p /tmp/dsc /tmp/bb_dylibs
+          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' || 7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*dyld_shared_cache_arm64e*'
+          ls -lh /tmp/dsc | head -n 20
+          DSC="/tmp/dsc/dyld_shared_cache_arm64e"
+          if [ ! -f "$DSC" ]; then
+            echo "Listing DMG top entries:"
+            7zz l "$CRYPTEX_DMG" | head -n 40
+            exit 1
+          fi
           for name in \
             libTelephonyUtilDynamic.dylib \
             libTelephonyBasebandDynamic.dylib \
@@ -84,4 +100,3 @@ jobs:
                   print('  ... (truncated)')
                   break
           PY
-          hdiutil detach /tmp/ios27cryptex >/dev/null || true
