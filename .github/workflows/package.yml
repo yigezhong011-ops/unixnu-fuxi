@@ -44,6 +44,12 @@ jobs:
           ref: e6363b89b1dfa90770da61033a337e2fd5e81680
           path: UniXNU
           submodules: recursive
+      - name: emit the configured /baseband ADT node (fuxi baseband step 1)
+        run: |
+          f=UniXNU/scripts/unixnu/devicetree.py
+          grep -q "for name in ('defaults', 'options', 'product', 'buttons'):" "$f"
+          sed -i "s/for name in ('defaults', 'options', 'product', 'buttons'):/for name in ('defaults', 'options', 'product', 'buttons', 'baseband'):/" "$f"
+          grep -q "'buttons', 'baseband'" "$f"
       - name: update Adreno740 to upstream PR #37 (fabdf17)
         run: |
           git -C UniXNU/drivers/Adreno740 fetch --depth 1 origin fabdf173f4de125f4e5d09c961539658694e95f6
