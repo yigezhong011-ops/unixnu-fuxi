@@ -1,0 +1,66 @@
+name: probe-bb-24a446
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: UniXNU-fuxi
+      - uses: actions/checkout@v4
+        with:
+          repository: Mrioosts/UniXNU
+          ref: e6363b89b1dfa90770da61033a337e2fd5e81680
+          path: UniXNU
+          fetch-depth: 1
+      - name: decrypt 24A446 OS DMG
+        working-directory: UniXNU-fuxi
+        run: |
+          python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --keep-dmg
+      - name: read-only probe Baseband and CommCenter
+        run: |
+          set +e
+          DMG=$(find UniXNU/out UniXNU-fuxi -name '*.dmg' -size +500M 2>/dev/null | head -n 1)
+          echo "FOUND_DMG=$DMG"
+          test -n "$DMG" || exit 1
+          mkdir -p /tmp/ios27root
+          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27root "$DMG"
+          R=/tmp/ios27root
+          echo "=== 1. Baseband firmware dir & Info.plist ==="
+          ls -la "$R/usr/standalone/firmware/Baseband/"
+          for d in "$R/usr/standalone/firmware/Baseband/"*; do
+            if [ -f "$d/Info.plist" ]; then
+              echo "--- $d/Info.plist ---"
+              plutil -p "$d/Info.plist" | grep -iE 'ChipId|Version|Product|Key|Board' | head -n 30
+            fi
+          done
+          echo "=== 2. CommCenter Mav16 / Mav25 ==="
+          CC="$R/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter"
+          ls -la "$CC"
+          echo -n "Mav16 count: "; strings -a "$CC" | grep -c 'Mav16'
+          echo -n "Mav25 count: "; strings -a "$CC" | grep -c 'Mav25'
+          echo "--- CommCenter Mav16 (first 20) ---"
+          strings -a "$CC" | grep 'Mav16' | head -n 20
+          echo "--- CommCenter Mav25 (first 20) ---"
+          strings -a "$CC" | grep 'Mav25' | head -n 20
+          echo "=== 3. libexec & PrivateFrameworks ==="
+          ls "$R/usr/libexec" | grep -iE 'abm|bbupdater|BBU|comm|baseband'
+          ls "$R/System/Library/PrivateFrameworks" | grep -iE 'Baseband|ABM|Telephony'
+          echo "=== 4. BBUpdater & BasebandManager strings ==="
+          for f in "$R/usr/libexec/"*BBUpdater* "$R/usr/libexec/"*abm* "$R/System/Library/PrivateFrameworks/"*Baseband*/* "$R/System/Library/PrivateFrameworks/"*ABM*/*; do
+            if [ -f "$f" ]; then
+              hits=$(strings -a "$f" 2>/dev/null | grep -E 'Mav16|Mav25|BBUEUR10|Programmer' | head -n 20)
+              if [ -n "$hits" ]; then
+                echo "--- $f ---"
+                echo "$hits"
+              fi
+            fi
+          done
+          echo "=== 5. libTelephonyUtil* ==="
+          for f in $(find "$R/usr/lib" "$R/System/Library" -maxdepth 4 -name '*TelephonyUtil*' 2>/dev/null); do
+            echo "--- $f ---"
+            strings -a "$f" 2>/dev/null | grep -nE 'J121|D73|V57|mav1[0-9]|mav2[0-9]|Mav1[0-9]|Mav2[0-9]' | head -n 40
+          done
+          hdiutil detach /tmp/ios27root || true
