@@ -15,63 +15,55 @@ jobs:
           URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if a['name'].startswith('ipsw_') and 'linux_x86_64.tar.gz' in a['name'] and 'extras' not in a['name']))")
           curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
           mkdir -p /tmp/ipsw_dir && tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw_dir && sudo install -m 755 "$(find /tmp/ipsw_dir -name ipsw -type f | head -n 1)" /usr/local/bin/ipsw
-          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip unzip
           which 7zz || sudo ln -sf "$(which 7z)" /usr/local/bin/7zz
-      - name: stream Cryptex DMG & fast scan dyld_shared_cache_arm64e slices
+      - name: probe Mav25 BBUEUR25 sequence, MHI channels, ADT props, and bbfw file list
         run: |
           set -e
           IPSW_URL="https://updates.cdn-apple.com/2026FallFCS/052dd27b-a831-4746-b00a-2e6a7f5a5586/iPhone18,3_27.0.1_24A446_Restore.ipsw"
-          mkdir -p /tmp/cryptex_zip /tmp/dsc
+          mkdir -p /tmp/cryptex_zip /tmp/dsc /tmp/bbfw_zip
+          echo "=== 4. IPSW Firmware/*.bbfw file listing ==="
+          ipsw extract --remote --pattern 'bbfw$' -o /tmp/bbfw_zip "$IPSW_URL" || true
+          for b in $(find /tmp/bbfw_zip -name '*.bbfw'); do
+            echo "--- BBFW: $(basename "$b") ($(stat -c%s "$b") B) ---"
+            unzip -l "$b" | head -n 60
+          done
           ipsw extract --remote --pattern '043-69319-711' -o /tmp/cryptex_zip "$IPSW_URL"
           AEA=$(find /tmp/cryptex_zip -name '043-69319-711.dmg.aea' | head -n 1)
           ipsw fw aea "$AEA" -o /tmp/cryptex_zip
           CRYPTEX_DMG=$(find /tmp/cryptex_zip -name '043-69319-711.dmg' | head -n 1)
           set +e
-          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' >/dev/null 2>&1
-          ls -lh /tmp/dsc | head -n 10
+          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.30' 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.19' 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.48' 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.71' 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e.73' >/dev/null 2>&1
           python3 - <<'PY'
           import os, glob
 
-          needles = [
-            b'Mav16', b'mav16', b'Mav25', b'mav25', b'Mav24',
-            b'BBUEUR', b'J121AP', b'D73AP', b'V57AP',
-            b'firmware/Baseband', b'standalone/firmware/Baseband',
-            b'AppleBasebandPCI', b'Mav16-'
-          ]
+          def dump_nul_strings_around(path, needle, win=1200, max_hits=6):
+            if not os.path.isfile(path): return
+            data = open(path, 'rb').read()
+            idx, n = 0, 0
+            while n < max_hits:
+              p = data.find(needle, idx)
+              if p < 0: break
+              n += 1
+              s, e = max(0, p - win), min(len(data), p + win)
+              parts = [x.decode('ascii') for x in data[s:e].split(b'\x00') if 3 <= len(x) <= 160 and all(32 <= b <= 126 for b in x)]
+              print(f'  [{os.path.basename(path)}@0x{p:x}] ' + ' | '.join(parts)[:1800])
+              idx = p + len(needle)
 
-          def extract_ctx(data, pos, window=256):
-            # Grab printable NUL-delimited strings in [pos-window, pos+window]
-            s = max(0, pos - window)
-            e = min(len(data), pos + window)
-            chunk = data[s:e]
-            parts = []
-            for p in chunk.split(b'\x00'):
-              if 3 <= len(p) <= 180 and all(32 <= b <= 126 for b in p):
-                parts.append(p.decode('ascii'))
-            return ' | '.join(parts)
+          print('=== 1. BBUEUR25 boot sequence / Sahara / PBL / SendImage / manifest (.30) ===')
+          for kw in [b'BBUEUR25UpdateSource', b'BBUEUR25', b'SendImage', b'sahara', b'Sahara', b'BuildManifest', b'BasebandManifest', b'firmwareSaveFolder']:
+            print(f'--- kw={kw.decode()} ---')
+            dump_nul_strings_around('/tmp/dsc/dyld_shared_cache_arm64e.30', kw, win=800, max_hits=4)
 
-          files = sorted(glob.glob('/tmp/dsc/dyld_shared_cache_arm64e*'))
-          counts = {n: 0 for n in needles}
-          samples = {n: [] for n in needles}
+          print('=== 2. MHI / PCI channels & PDP managers (.48, .71, .73, .19) ===')
+          for f in ['dyld_shared_cache_arm64e.48', 'dyld_shared_cache_arm64e.71', 'dyld_shared_cache_arm64e.73', 'dyld_shared_cache_arm64e.19']:
+            p = '/tmp/dsc/' + f
+            for kw in [b'AppleBasebandPCIMAVPDPManager', b'AppleBasebandPCIControl', b'AppleBasebandPCIInterface', b'CBH_', b'MHI', b'QMUX', b'SAHARA']:
+              dump_nul_strings_around(p, kw, win=500, max_hits=2)
 
-          for f in files:
-            if not os.path.isfile(f) or os.path.getsize(f) == 0:
-              continue
-            data = open(f, 'rb').read()
-            bn = os.path.basename(f)
-            for n in needles:
-              idx = 0
-              while True:
-                p = data.find(n, idx)
-                if p < 0:
-                  break
-                counts[n] += 1
-                if len(samples[n]) < 25:
-                  samples[n].append(f'{bn}@0x{p:x}: ' + extract_ctx(data, p, 180))
-                idx = p + len(n)
-
-          for n in needles:
-            print(f'=== [{n.decode()}] total_hits={counts[n]} ===')
-            for line in samples[n]:
-              print('  ' + line[:220])
+          print('=== 3. /baseband ADT property names (.19, .30, .71, .73) ===')
+          for f in ['dyld_shared_cache_arm64e.19', 'dyld_shared_cache_arm64e.30', 'dyld_shared_cache_arm64e.71', 'dyld_shared_cache_arm64e.73']:
+            p = '/tmp/dsc/' + f
+            for kw in [b'baseband-chipset', b'baseband-boot', b'function-reset', b'coredump-gpio', b'IODeviceTree:/baseband']:
+              dump_nul_strings_around(p, kw, win=500, max_hits=2)
           PY
