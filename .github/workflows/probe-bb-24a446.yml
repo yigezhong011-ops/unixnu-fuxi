@@ -1,6 +1,9 @@
 name: probe-bb-24a446
 on:
   workflow_dispatch:
+  push:
+    branches: [ios27-stage8-bb-adt]
+    paths: ['.github/workflows/probe-bb-24a446.yml']
 jobs:
   probe:
     runs-on: macos-15
