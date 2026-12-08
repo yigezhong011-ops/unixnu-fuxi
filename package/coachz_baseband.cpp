@@ -2323,6 +2323,16 @@ extern "C" void coachz_baseband_poll(void)
 extern "C" void coachz_baseband_report(unsigned second)
 {
   if (!bb_lock || !bb_published) return;
+  /* fuxi 2026-12-08 (Claude): the full report is ~50 lines (one per offered QMI service). Printed every second it is
+     ~15 KB/s on the USB debug port, and after ~50 min the CDC-ACM endpoint stopped answering ("A device attached to the
+     system is not functioning" on reopen), so SXNU1 REBOOT-FASTBOOT could not be sent. Full report for the first 60 s
+     (bring-up), then every 30 s; coachz-report-every=N overrides the period (1 = the old every-second report). */
+  static unsigned every = 0;
+  if (!every) {
+    unsigned arg = 0;
+    every = PE_parse_boot_argn("coachz-report-every", &arg, sizeof arg) && arg ? arg : 30;
+  }
+  if (second > 60 && second % every) return;
   bb_pdp_report(second);
   IOLockLock(bb_lock);
   uint32_t clients = 0, servers = 0;

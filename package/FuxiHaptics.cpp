@@ -267,10 +267,36 @@ void initThread(void *, wait_result_t) {
 }
 }  // namespace
 
-static uint32_t gSetCalls = 0;
+static uint32_t gSetCalls = 0, gSetMaxAmp = 0;
+// fuxi 2026-12-08 (Claude), stage 8 "no felt haptics": the HAL sends the Actuator stream's block peak (0..127) for 16 ms blocks.
+// iOS UI taps are short transients, so most requests are one or two 16 ms blocks at a fraction of full scale (amp 14..83 seen);
+// on the PM8550B LRA (175 Hz, 5.9 ms period, 1200 mV vmax) that is two or three cycles at a low level and is not felt, while the
+// 250 ms full-scale boot pulse is. Shape each request: gain (fuxi-hap-gain, percent, default 200), a floor for any non-zero
+// request (fuxi-hap-floor, default 64 = half scale) and a minimum duration (fuxi-hap-min-ms, default 30 ms, about five cycles,
+// enough for the LRA to ring up). fuxi-hap-gain=100 fuxi-hap-floor=1 fuxi-hap-min-ms=10 gives the old behaviour.
+static uint32_t hapArg(const char *name, uint32_t fallback) {
+    uint32_t v = 0;
+    return PE_parse_boot_argn(name, &v, sizeof v) ? v : fallback;
+}
 extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms) {
     if (!gReady || !gLock) return -1;
-    if (gSetCalls < 12) IOLog("[fuxi-haptics] set #%u amp=%u dur=%u\n", gSetCalls, amp, duration_ms);
+    static uint32_t gain = 0, floorAmp = 0, minMs = 0;
+    if (!gain) {
+        gain = hapArg("fuxi-hap-gain", 200); if (!gain) gain = 100;
+        floorAmp = hapArg("fuxi-hap-floor", 64); if (floorAmp > 0x7fu) floorAmp = 0x7fu;
+        minMs = hapArg("fuxi-hap-min-ms", 30); if (minMs > 250) minMs = 250;
+    }
+    const uint32_t asked = amp;
+    if (amp) {
+        amp = amp * gain / 100u;
+        if (amp < floorAmp) amp = floorAmp;
+        if (amp > 0x7fu) amp = 0x7fu;
+        if (duration_ms < minMs) duration_ms = minMs;
+    }
+    if (asked > gSetMaxAmp) gSetMaxAmp = asked;
+    // The first 12 requests, then one line per 64 so later UI taps are visible without flooding the debug port.
+    if (gSetCalls < 12 || (gSetCalls & 63) == 0)
+        IOLog("[fuxi-haptics] set #%u amp=%u->%u dur=%u (max asked %u)\n", gSetCalls, asked, amp, duration_ms, gSetMaxAmp);
     ++gSetCalls;
     IOLockLock(gLock);
     hwPlayLocked(amp, duration_ms);
