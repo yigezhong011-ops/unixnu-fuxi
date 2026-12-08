@@ -25,9 +25,8 @@ jobs:
           curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
           mkdir -p /tmp/ipsw_dir && tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw_dir && sudo install -m 755 "$(find /tmp/ipsw_dir -name ipsw -type f | head -n 1)" /usr/local/bin/ipsw
           ipsw version
-          curl -fsSL https://www.7-zip.org/a/7z2409-linux-x64.tar.xz -o /tmp/7z.tar.xz
-          tar -xJf /tmp/7z.tar.xz -C /tmp 7zz
-          sudo mv /tmp/7zz /usr/local/bin/7zz
+          sudo apt-get update -qq && sudo apt-get install -y -qq 7zip
+          which 7zz || sudo ln -sf "$(which 7z)" /usr/local/bin/7zz
           7zz --help | head -n 3
       - name: decrypt 24A446 DMGs
         working-directory: UniXNU-fuxi
