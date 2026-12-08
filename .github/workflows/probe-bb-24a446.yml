@@ -7,18 +7,9 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: UniXNU-fuxi
-      - uses: actions/checkout@v4
-        with:
-          repository: Mrioosts/UniXNU
-          ref: e6363b89b1dfa90770da61033a337e2fd5e81680
-          path: UniXNU
-          fetch-depth: 1
-      - name: install ipsw + 7zz (Linux x64)
+      - name: install ipsw + 7zip
         run: |
           set -e
           URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if a['name'].startswith('ipsw_') and 'linux_x86_64.tar.gz' in a['name'] and 'extras' not in a['name']))")
@@ -27,23 +18,20 @@ jobs:
           ipsw version
           sudo apt-get update -qq && sudo apt-get install -y -qq 7zip
           which 7zz || sudo ln -sf "$(which 7z)" /usr/local/bin/7zz
-          7zz --help | head -n 3
-      - name: decrypt 24A446 DMGs
-        working-directory: UniXNU-fuxi
+      - name: stream Cryptex DMG & scan 7 baseband dylibs
         run: |
-          python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: extract & python-strings scan baseband dylibs
-        run: |
+          set -e
+          IPSW_URL="https://updates.cdn-apple.com/2026FallFCS/052dd27b-a831-4746-b00a-2e6a7f5a5586/iPhone18,3_27.0.1_24A446_Restore.ipsw"
+          mkdir -p /tmp/cryptex_zip /tmp/dsc /tmp/bb_dylibs
+          ipsw extract --remote --pattern '043-69319-711\.dmg$' -o /tmp/cryptex_zip "$IPSW_URL"
+          CRYPTEX_DMG=$(find /tmp/cryptex_zip -name '043-69319-711.dmg' | head -n 1)
+          ls -lh "$CRYPTEX_DMG"
           set +e
-          CRYPTEX_DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-69319-711.dmg' 2>/dev/null | head -n 1)
-          echo "CRYPTEX_DMG=$CRYPTEX_DMG"
-          test -n "$CRYPTEX_DMG" || exit 1
-          mkdir -p /tmp/dsc /tmp/bb_dylibs
-          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' || 7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*dyld_shared_cache_arm64e*'
-          ls -lh /tmp/dsc | head -n 20
+          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' >/dev/null 2>&1 || 7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*dyld_shared_cache_arm64e*' >/dev/null 2>&1
+          ls -lh /tmp/dsc | head -n 15
           DSC="/tmp/dsc/dyld_shared_cache_arm64e"
           if [ ! -f "$DSC" ]; then
-            echo "Listing DMG top entries:"
+            echo "Listing DMG entries:"
             7zz l "$CRYPTEX_DMG" | head -n 40
             exit 1
           fi
