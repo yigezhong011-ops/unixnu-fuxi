@@ -24,7 +24,7 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: scan dyld_shared_cache in Cryptex DMG (043-69319-711.dmg)
+      - name: fast grep dyld_shared_cache in Cryptex DMG (043-69319-711.dmg)
         run: |
           set +e
           DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-69319-711.dmg' 2>/dev/null | head -n 1)
@@ -32,30 +32,14 @@ jobs:
           test -n "$DMG" || exit 1
           rm -rf /tmp/ios27cryptex && mkdir -p /tmp/ios27cryptex
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27cryptex "$DMG"
-          python3 - << 'PY'
-          import pathlib, re
-          root = pathlib.Path('/tmp/ios27cryptex')
-          caches = sorted(root.rglob('dyld_shared_cache_arm64e*'))
-          print('Cache files:', [str(c.relative_to(root)) for c in caches])
-          keys = ['Mav16', 'mav16', 'Mav25', 'mav25', 'Mav24', 'mav24', 'BBUEUR10', 'J121AP', 'V57AP', 'AppleBasebandPCI', 'libTelephonyUtil']
-          rx = re.compile(rb'[\x20-\x7e]{0,25}(?:' + b'|'.join(k.encode() for k in keys) + rb')[\x20-\x7e]{0,45}')
-          counts = {k: 0 for k in keys}
-          samples = {k: [] for k in keys}
-          seen = {k: set() for k in keys}
-          for c in caches:
-              if not c.is_file(): continue
-              b = c.read_bytes()
-              for m in rx.finditer(b):
-                  s = m.group().decode('ascii', 'ignore')
-                  for k in keys:
-                      if k in s:
-                          counts[k] += 1
-                          if len(samples[k]) < 15 and s not in seen[k]:
-                              seen[k].add(s)
-                              samples[k].append(s)
-          for k in keys:
-              print(f'=== [{k}] count={counts[k]} ===')
-              for s in samples[k]:
-                  print(' ', s)
-          PY
+          FILES=$(find /tmp/ios27cryptex -type f -name 'dyld_shared_cache_arm64e*')
+          echo "CACHE_FILES:"
+          ls -lh $FILES
+          for k in Mav16 mav16 Mav25 mav25 Mav24 BBUEUR10 J121AP V57AP AppleBasebandPCI libTelephonyUtil; do
+            cnt=$(LC_ALL=C grep -aoF "$k" $FILES 2>/dev/null | wc -l | tr -d ' ')
+            echo "=== [$k] total_hits=$cnt ==="
+            if [ "$cnt" != "0" ]; then
+              LC_ALL=C grep -aF "$k" $FILES 2>/dev/null | tr '\0' '\n' | LC_ALL=C grep -aF "$k" | head -n 20 | cut -c 1-140
+            fi
+          done
           hdiutil detach /tmp/ios27cryptex || true
