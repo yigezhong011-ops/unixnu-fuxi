@@ -74,7 +74,16 @@ void unmap(Window &w) {if (w.map) w.map->release(); w = {};}
 uint32_t rd(const Window &w, uint64_t at) {return *reinterpret_cast<volatile uint32_t *>(w.va + at);}
 void wr(const Window &w, uint64_t at, uint32_t value) {*reinterpret_cast<volatile uint32_t *>(w.va + at) = value; __asm__ volatile("dsb sy" ::: "memory");}
 void fail(int step, int error) {native_adsp_stats[1] = error; native_adsp_stats[0] = -step;}
-void stage(int value) {native_adsp_stats[0] = value;}
+// claude 12-08: adsp-stop=<stage> parks the ADSP thread for good once it reaches that stage (Stage above), so the t=55 s whole-phone
+// stall of a no-modem boot can be bisected one step at a time; the hardware watchdog and fuxi-auto-fb still end the boot in fastboot.
+unsigned gStopAt;
+void stage(int value) {
+    native_adsp_stats[0] = value;
+    if (gStopAt && value >= (int)gStopAt) {
+        printf("[fuxi-adsp] adsp-stop=%u: parked at stage %d\n", gStopAt, value);
+        for (;;) IOSleep(3600000);
+    }
+}
 void note(const char *prefix, const char *text) {
     size_t at = 0;
     for (; prefix[at] && at < sizeof native_adsp_text - 1; ++at) native_adsp_text[at] = prefix[at];
@@ -715,6 +724,7 @@ void adspThread(void *, wait_result_t) {
     if (!PE_parse_boot_argn("adsp", &mode, sizeof mode)) mode = 2;   // fuxi round 33: load again (with thread names in fuxi-top)
     // fuxi round 22: the load waits until touch is up (~45 s); in round 21 a stalled load left the touch controller unstarted
     gAdspMode = mode;
+    (void)PE_parse_boot_argn("adsp-stop", &gStopAt, sizeof gStopAt);
     if (mode >= 2) {note("probe: ", "waiting 60 s"); IOSleep(60000);}
     if (!mapWindow(gSmemW, kSmem, kSmemSize) || !mapWindow(gMutex, kMutex, 0x1000) || !mapWindow(gIpcc, kIpcc, 0x1000) ||
         !mapWindow(gAoss, kAoss, 0x1000) || !mapWindow(gRsc, kRscDrv, 0x10000)) {

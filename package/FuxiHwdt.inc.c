@@ -98,6 +98,7 @@ static void fuxi_hwdt_beat_fn(thread_call_param_t a0, thread_call_param_t a1) {
   clock_interval_to_deadline(1000, 1000 * 1000, &d);
   (void)thread_call_enter_delayed(fuxi_hwdt_beat_call, d);
 }
+extern volatile int32_t native_adsp_stats[] __attribute__((weak_import));
 static void fuxi_hwdt_stall_report(void) {
   uint32_t t[8] = {0}, g[8] = {0};
   if (&armcpu_core_timer && &armcpu_core_sgi)
@@ -113,10 +114,11 @@ static void fuxi_hwdt_stall_report(void) {
   char pname[24] = {};
   proc_selfname(pname, sizeof(pname));
   int cpu = (&cpu_number) ? cpu_number() : -1;
-  printf("\n!!! FUXI STALL %us beat %u pings %u cpu%d %s !!!\n", fuxi_hwdt_stall, (unsigned)fuxi_hwdt_beat,
-         (unsigned)fuxi_hwdt_state[1], cpu, pname);
-  panic("fuxi stall %us beat %u cpu%d %s t %u %u %u %u %u %u %u %u sgi %u %u %u %u %u %u %u %u lr %llx %llx %llx %llx %llx %llx",
-        fuxi_hwdt_stall, (unsigned)fuxi_hwdt_beat, cpu, pname, t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7],
+  int adsp_st = 0, adsp_irq = 0, adsp_rsc = 0;
+  if (&native_adsp_stats) {adsp_st = native_adsp_stats[0]; adsp_irq = native_adsp_stats[2]; adsp_rsc = native_adsp_stats[15];}
+  // claude 12-08: no printf here: a stalled CPU may hold the console lock and leave this ISR spinning; the panic title carries it all.
+  panic("fuxi stall %us beat %u cpu%d %s adsp st %d irq %d rsc %#x t %u %u %u %u %u %u %u %u sgi %u %u %u %u %u %u %u %u lr %llx %llx %llx %llx %llx %llx",
+        fuxi_hwdt_stall, (unsigned)fuxi_hwdt_beat, cpu, pname, adsp_st, adsp_irq, adsp_rsc, t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7],
         g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], (unsigned long long)lr[0], (unsigned long long)lr[1],
         (unsigned long long)lr[2], (unsigned long long)lr[3], (unsigned long long)lr[4], (unsigned long long)lr[5]);
 }
