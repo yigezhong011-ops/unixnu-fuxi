@@ -24,42 +24,64 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: extract baseband dylibs & check OS BBUpdater
+      - name: extract & python-strings scan baseband dylibs
         run: |
           set +e
-          OS_DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-70219-666.dmg' 2>/dev/null | head -n 1)
           CRYPTEX_DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-69319-711.dmg' 2>/dev/null | head -n 1)
-          echo "OS_DMG=$OS_DMG"
-          echo "CRYPTEX_DMG=$CRYPTEX_DMG"
-          if [ -n "$OS_DMG" ]; then
-            rm -rf /tmp/ios27os && mkdir -p /tmp/ios27os
-            hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27os "$OS_DMG" >/dev/null
-            echo "=== 0. OS DMG /usr/libexec & /usr/sbin BBUpdater/abm/bb ==="
-            ls -la /tmp/ios27os/usr/libexec 2>/dev/null | grep -iE 'abm|bbu|baseband|comm' || true
-            ls -la /tmp/ios27os/usr/sbin 2>/dev/null | grep -iE 'abm|bbu|baseband|comm' || true
-            hdiutil detach /tmp/ios27os >/dev/null || true
-          fi
           test -n "$CRYPTEX_DMG" || exit 1
           rm -rf /tmp/ios27cryptex /tmp/bb_dylibs && mkdir -p /tmp/ios27cryptex /tmp/bb_dylibs
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27cryptex "$CRYPTEX_DMG" >/dev/null
           DSC="/tmp/ios27cryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
-          echo "=== 1. Baseband/ABM/Telephony dylibs in 24A446 DSC ==="
-          ipsw dyld info -l "$DSC" | grep -iE 'Baseband|ABM|Telephony|BBU|CoreTelephony'
-          echo "=== 2. Extracting key dylibs ==="
-          for name in AppleBasebandManager ABMHelper libTelephonyUtilDynamic.dylib BasebandManager CoreTelephony; do
-            ipsw dyld extract "$DSC" "$name" -o /tmp/bb_dylibs 2>&1 | head -n 5
+          for name in \
+            libTelephonyUtilDynamic.dylib \
+            libTelephonyBasebandDynamic.dylib \
+            libBasebandManager.dylib \
+            libBBUpdaterDynamic.dylib \
+            libBasebandCommandDriversQMI.dylib \
+            AppleBasebandManager \
+            ABMHelper; do
+            ipsw dyld extract "$DSC" "$name" -o /tmp/bb_dylibs 2>&1 | tail -n 2
           done
           ls -lh /tmp/bb_dylibs
-          echo "=== 3. libTelephonyUtilDynamic model-to-chipset table (-C 3) ==="
-          for f in /tmp/bb_dylibs/*TelephonyUtil*; do
-            test -f "$f" || continue
-            echo "--- FILE: $(basename "$f") ---"
-            LC_ALL=C strings -n 4 "$f" 2>/dev/null | LC_ALL=C grep -nE -C 3 '^[A-Z][0-9]{2,3}AP$|Mav1[0-9]|Mav2[0-9]|mav1[0-9]|mav2[0-9]' | head -n 160
-          done
-          echo "=== 4. AppleBasebandManager / ABMHelper Mav16 & firmware path context ==="
-          for f in /tmp/bb_dylibs/*Baseband* /tmp/bb_dylibs/*ABM*; do
-            test -f "$f" || continue
-            echo "--- FILE: $(basename "$f") ---"
-            LC_ALL=C strings -n 4 "$f" 2>/dev/null | LC_ALL=C grep -nE -C 2 'Mav16|mav16|Mav25|mav25|BBUEUR|Programmer|firmware/Baseband|standalone/firmware' | head -n 160
-          done
+          python3 - <<'PY'
+          import os, re, glob
+          pat_model = re.compile(r'^(?:[A-Z][0-9]{2,3}[A-Z]?AP|iPhone[0-9,]+|iPad[0-9,]+)$|Mav1[0-9]|Mav2[0-9]|mav1[0-9]|mav2[0-9]')
+          pat_bb = re.compile(r'Mav16|mav16|Mav25|mav25|Mav24|BBUEUR|Programmer|firmware/Baseband|standalone/firmware|AppleBasebandPCI|J121|V57|D73', re.I)
+          for p in sorted(glob.glob('/tmp/bb_dylibs/*')):
+            if not os.path.isfile(p): continue
+            data = open(p, 'rb').read()
+            strs = [m.group(0).decode('ascii', 'ignore') for m in re.finditer(rb'[\x20-\x7e]{4,}', data)]
+            name = os.path.basename(p)
+            print(f'=== FILE: {name} ({len(data)//1024} KB, {len(strs)} strings) ===')
+            if 'TelephonyUtil' in name or 'TelephonyBaseband' in name:
+              hits = [i for i, s in enumerate(strs) if pat_model.search(s)]
+              print(f'  model/Mav hits: {len(hits)}')
+              shown = set()
+              out = 0
+              for i in hits:
+                for j in range(max(0, i-2), min(len(strs), i+3)):
+                  if j not in shown:
+                    shown.add(j)
+                    mark = '*' if j == i else ' '
+                    print(f'  {mark}[{j}] {strs[j][:140]}')
+                    out += 1
+                if out >= 120:
+                  print('  ... (truncated)')
+                  break
+            else:
+              hits = [i for i, s in enumerate(strs) if pat_bb.search(s)]
+              print(f'  bb hits: {len(hits)}')
+              shown = set()
+              out = 0
+              for i in hits:
+                for j in range(max(0, i-1), min(len(strs), i+2)):
+                  if j not in shown:
+                    shown.add(j)
+                    mark = '*' if j == i else ' '
+                    print(f'  {mark}[{j}] {strs[j][:140]}')
+                    out += 1
+                if out >= 100:
+                  print('  ... (truncated)')
+                  break
+          PY
           hdiutil detach /tmp/ios27cryptex >/dev/null || true
