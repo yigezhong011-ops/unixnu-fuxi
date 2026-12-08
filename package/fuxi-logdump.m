@@ -15,6 +15,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 
 // The public ActivityStreamAPI.h entry, with the extra word the iOS 17 port found after proc_id; which of the two layouts this
 // system uses is decided per entry from where the image path pointer is (see imagePath).
@@ -39,7 +41,39 @@ static const char *const kDefaultProcesses[] = {
     "WeatherKit", "locationd", "nsurlsessiond", "CommCenter", "networkserviceproxy", "AuthKit", "AppleIDAuth",
     "gamed", "cloudd", "itunescloudd", "searchpartyd", "softwareupdated", "mobileassetd", "nehelper", "nesessionmanager",
     "dmd", "remotemanagementd", "Setup", "lockdownd", "absd", "keybagd", "securityd", "coreauthd",
+    "abm-helper", "CommCenterRootHelper",
 };
+
+// fuxi baseband (Claude 2026-12-09): ABM and BBUpdater say why a boot failed only in %s messages, which logd shows as <private>
+// unless the subsystem's logging preferences allow private data. The same three files and contents as UniXNU/QcomBaseband
+// platform/coachz/patches/coachz-prelink-baseband.patch (coachz_baseband_prepare); written here only when the kernel runs with
+// fuxi-modem=N (N != 0). They live on Data: logd applies them from the next boot on, and they hold device identifiers (local only).
+static int basebandPrivateLogging(void)
+{
+    char args[1024] = {0};
+    size_t size = sizeof args - 1;
+    if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0) return -1;
+    const char *at = strstr(args, "fuxi-modem=");
+    if (!at || at[11] == '0') return 0;
+    static const char *const paths[] = {
+        "/private/var/preferences/Logging/Subsystems/com.apple.telephony.abm.plist",
+        "/private/var/preferences/Logging/Subsystems/com.apple.telephony.bb.plist",
+        "/private/var/preferences/Logging/Subsystems/com.apple.CommCenter.plist",
+    };
+    static const char body[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>DEFAULT-OPTIONS</key><dict>"
+        "<key>Enable-Private-Data</key><true/><key>Privacy-Enable-Level</key><string>Private</string></dict></dict></plist>\n";
+    mkdir("/private/var/preferences/Logging", 0755);
+    mkdir("/private/var/preferences/Logging/Subsystems", 0755);
+    int written = 0;
+    for (unsigned i = 0; i < sizeof paths / sizeof paths[0]; ++i) {
+        FILE *f = fopen(paths[i], "w");
+        if (!f) continue;
+        if (fwrite(body, 1, sizeof body - 1, f) == sizeof body - 1) ++written;
+        fclose(f);
+        chmod(paths[i], 0644);
+    }
+    return written;
+}
 static char gProcesses[64][48];
 static unsigned gProcessCount;
 static FILE *gFile;
@@ -115,6 +149,7 @@ int main(void)
         if (console >= 0) {dup2(console, 1); dup2(console, 2); if (console > 2) close(console);}
         setvbuf(stdout, NULL, _IOLBF, 0);
         loadProcesses();
+        printf("FXLOG baseband private logging: %d files\n", basebandPrivateLogging());
         gFile = fopen("/private/var/db/fuxi-logdump.log", "w");
         void *ls = dlopen("/System/Library/PrivateFrameworks/LoggingSupport.framework/LoggingSupport", RTLD_NOW);
         void *(*forPid)(pid_t, uint32_t, fx_stream_block) = ls ? (void *(*)(pid_t, uint32_t, fx_stream_block))dlsym(ls, "os_activity_stream_for_pid") : NULL;
