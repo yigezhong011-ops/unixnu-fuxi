@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - name: Checkout source ref
@@ -149,6 +149,7 @@ jobs:
           cmake -S work/unicorn-src -B work/unicorn-ios-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$PWD/work/ios-arm64-clang" \
+            -DCMAKE_SYSTEM_NAME=Darwin \
             -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
             -DUNICORN_ARCH="aarch64;x86" \
             -DBUILD_SHARED_LIBS=OFF \
