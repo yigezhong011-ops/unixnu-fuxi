@@ -14,7 +14,7 @@ index 0c9cfd9..dd49fc8 100644
  
  #if (DEVELOPMENT || DEBUG)
  #include <kern/debug.h>
-@@ -1308,11 +1313,250 @@ bsdinit_task(void)
+@@ -1308,11 +1313,251 @@ bsdinit_task(void)
  	lock_trace = 1;
  }
  
@@ -243,6 +243,7 @@ index 0c9cfd9..dd49fc8 100644
 +	    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 +		return;
 +	}
++	extern kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
 +	result = kernel_thread_start_priority(qcom_usb_worker, NULL, 92 /* BASEPRI_PREEMPT: EP0 must be served */, &thread);
 +	qcom_usb_worker_start_result = result;
 +	if (result == KERN_SUCCESS) {
