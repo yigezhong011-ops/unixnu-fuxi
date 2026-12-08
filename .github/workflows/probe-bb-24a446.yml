@@ -23,7 +23,7 @@ jobs:
           set -e
           URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if 'linux_x86_64.tar.gz' in a['name'] and 'extras' not in a['name']))")
           curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
-          sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
+          mkdir -p /tmp/ipsw_dir && tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw_dir && sudo install -m 755 "$(find /tmp/ipsw_dir -name ipsw -type f | head -n 1)" /usr/local/bin/ipsw
           ipsw version
           curl -fsSL https://www.7-zip.org/a/7z2409-linux-x64.tar.xz -o /tmp/7z.tar.xz
           tar -xJf /tmp/7z.tar.xz -C /tmp 7zz
