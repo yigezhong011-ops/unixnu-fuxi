@@ -23,7 +23,7 @@ jobs:
           set -e
           IPSW_URL="https://updates.cdn-apple.com/2026FallFCS/052dd27b-a831-4746-b00a-2e6a7f5a5586/iPhone18,3_27.0.1_24A446_Restore.ipsw"
           mkdir -p /tmp/cryptex_zip /tmp/dsc /tmp/bb_dylibs
-          ipsw extract --remote --pattern '043-69319-711\.dmg$' -o /tmp/cryptex_zip "$IPSW_URL"
+          ipsw extract --remote --pattern '043-69319-711' -o /tmp/cryptex_zip "$IPSW_URL"
           CRYPTEX_DMG=$(find /tmp/cryptex_zip -name '043-69319-711.dmg' | head -n 1)
           ls -lh "$CRYPTEX_DMG"
           set +e
