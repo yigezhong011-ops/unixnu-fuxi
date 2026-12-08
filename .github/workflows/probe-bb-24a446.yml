@@ -15,78 +15,63 @@ jobs:
           URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if a['name'].startswith('ipsw_') and 'linux_x86_64.tar.gz' in a['name'] and 'extras' not in a['name']))")
           curl -fsSL "$URL" -o /tmp/ipsw.tar.gz
           mkdir -p /tmp/ipsw_dir && tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw_dir && sudo install -m 755 "$(find /tmp/ipsw_dir -name ipsw -type f | head -n 1)" /usr/local/bin/ipsw
-          ipsw version
           sudo apt-get update -qq && sudo apt-get install -y -qq 7zip
           which 7zz || sudo ln -sf "$(which 7z)" /usr/local/bin/7zz
-      - name: stream Cryptex DMG & scan 7 baseband dylibs
+      - name: stream Cryptex DMG & fast scan dyld_shared_cache_arm64e slices
         run: |
           set -e
           IPSW_URL="https://updates.cdn-apple.com/2026FallFCS/052dd27b-a831-4746-b00a-2e6a7f5a5586/iPhone18,3_27.0.1_24A446_Restore.ipsw"
-          mkdir -p /tmp/cryptex_zip /tmp/dsc /tmp/bb_dylibs
+          mkdir -p /tmp/cryptex_zip /tmp/dsc
           ipsw extract --remote --pattern '043-69319-711' -o /tmp/cryptex_zip "$IPSW_URL"
           AEA=$(find /tmp/cryptex_zip -name '043-69319-711.dmg.aea' | head -n 1)
-          ls -lh "$AEA"
           ipsw fw aea "$AEA" -o /tmp/cryptex_zip
           CRYPTEX_DMG=$(find /tmp/cryptex_zip -name '043-69319-711.dmg' | head -n 1)
-          ls -lh "$CRYPTEX_DMG"
           set +e
-          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' || 7zz e -y -r -o/tmp/dsc "$CRYPTEX_DMG" 'dyld_shared_cache_arm64e*'
-          ls -lh /tmp/dsc | head -n 15
-          DSC="/tmp/dsc/dyld_shared_cache_arm64e"
-          if [ ! -f "$DSC" ]; then
-            echo "Listing DMG entries:"
-            7zz l "$CRYPTEX_DMG" | head -n 40
-            exit 1
-          fi
-          for name in \
-            libTelephonyUtilDynamic.dylib \
-            libTelephonyBasebandDynamic.dylib \
-            libBasebandManager.dylib \
-            libBBUpdaterDynamic.dylib \
-            libBasebandCommandDriversQMI.dylib \
-            AppleBasebandManager \
-            ABMHelper; do
-            ipsw dyld extract "$DSC" "$name" -o /tmp/bb_dylibs 2>&1 | tail -n 2
-          done
-          ls -lh /tmp/bb_dylibs
+          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' >/dev/null 2>&1
+          ls -lh /tmp/dsc | head -n 10
           python3 - <<'PY'
-          import os, re, glob
-          pat_model = re.compile(r'^(?:[A-Z][0-9]{2,3}[A-Z]?AP|iPhone[0-9,]+|iPad[0-9,]+)$|Mav1[0-9]|Mav2[0-9]|mav1[0-9]|mav2[0-9]')
-          pat_bb = re.compile(r'Mav16|mav16|Mav25|mav25|Mav24|BBUEUR|Programmer|firmware/Baseband|standalone/firmware|AppleBasebandPCI|J121|V57|D73', re.I)
-          for p in sorted(glob.glob('/tmp/bb_dylibs/*')):
-            if not os.path.isfile(p): continue
-            data = open(p, 'rb').read()
-            strs = [m.group(0).decode('ascii', 'ignore') for m in re.finditer(rb'[\x20-\x7e]{4,}', data)]
-            name = os.path.basename(p)
-            print(f'=== FILE: {name} ({len(data)//1024} KB, {len(strs)} strings) ===')
-            if 'TelephonyUtil' in name or 'TelephonyBaseband' in name:
-              hits = [i for i, s in enumerate(strs) if pat_model.search(s)]
-              print(f'  model/Mav hits: {len(hits)}')
-              shown = set()
-              out = 0
-              for i in hits:
-                for j in range(max(0, i-2), min(len(strs), i+3)):
-                  if j not in shown:
-                    shown.add(j)
-                    mark = '*' if j == i else ' '
-                    print(f'  {mark}[{j}] {strs[j][:140]}')
-                    out += 1
-                if out >= 120:
-                  print('  ... (truncated)')
+          import os, glob
+
+          needles = [
+            b'Mav16', b'mav16', b'Mav25', b'mav25', b'Mav24',
+            b'BBUEUR', b'J121AP', b'D73AP', b'V57AP',
+            b'firmware/Baseband', b'standalone/firmware/Baseband',
+            b'AppleBasebandPCI', b'Mav16-'
+          ]
+
+          def extract_ctx(data, pos, window=256):
+            # Grab printable NUL-delimited strings in [pos-window, pos+window]
+            s = max(0, pos - window)
+            e = min(len(data), pos + window)
+            chunk = data[s:e]
+            parts = []
+            for p in chunk.split(b'\x00'):
+              if 3 <= len(p) <= 180 and all(32 <= b <= 126 for b in p):
+                parts.append(p.decode('ascii'))
+            return ' | '.join(parts)
+
+          files = sorted(glob.glob('/tmp/dsc/dyld_shared_cache_arm64e*'))
+          counts = {n: 0 for n in needles}
+          samples = {n: [] for n in needles}
+
+          for f in files:
+            if not os.path.isfile(f) or os.path.getsize(f) == 0:
+              continue
+            data = open(f, 'rb').read()
+            bn = os.path.basename(f)
+            for n in needles:
+              idx = 0
+              while True:
+                p = data.find(n, idx)
+                if p < 0:
                   break
-            else:
-              hits = [i for i, s in enumerate(strs) if pat_bb.search(s)]
-              print(f'  bb hits: {len(hits)}')
-              shown = set()
-              out = 0
-              for i in hits:
-                for j in range(max(0, i-1), min(len(strs), i+2)):
-                  if j not in shown:
-                    shown.add(j)
-                    mark = '*' if j == i else ' '
-                    print(f'  {mark}[{j}] {strs[j][:140]}')
-                    out += 1
-                if out >= 100:
-                  print('  ... (truncated)')
-                  break
+                counts[n] += 1
+                if len(samples[n]) < 25:
+                  samples[n].append(f'{bn}@0x{p:x}: ' + extract_ctx(data, p, 180))
+                idx = p + len(n)
+
+          for n in needles:
+            print(f'=== [{n.decode()}] total_hits={counts[n]} ===')
+            for line in samples[n]:
+              print('  ' + line[:220])
           PY
