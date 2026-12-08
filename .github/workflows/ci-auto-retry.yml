@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: retry macos-26 queue-timeout (0/0) runs on ios27-stage8-unified
+      - name: retry macOS queue-timeout (0/0) runs for package.yml and build-appleid-userland.yml
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -25,19 +25,26 @@ jobs:
             with urllib.request.urlopen(req, timeout=30) as r:
               raw = r.read().decode()
               return r.status, (json.loads(raw) if raw else {})
-          _, runs = api('GET', '/actions/workflows/package.yml/runs?branch=ios27-stage8-unified&per_page=3')
-          if not runs.get('workflow_runs'):
-            print('No package runs found'); raise SystemExit(0)
-          r = runs['workflow_runs'][0]
-          rid, st, conc, att = r['id'], r['status'], r['conclusion'], r.get('run_attempt', 1)
-          print(f'Latest package run {rid} (attempt {att}): {st}/{conc}')
-          if st == 'completed' and conc == 'failure' and att < 10:
-            _, jobs = api('GET', f'/actions/runs/{rid}/jobs')
-            steps = len((jobs.get('jobs') or [{}])[0].get('steps') or [])
-            print(f'Job steps count: {steps}')
-            if steps == 0:
-              code, _ = api('POST', f'/actions/runs/{rid}/rerun')
-              print(f'Queue timeout (0/0) detected -> triggered rerun: HTTP {code}')
-            else:
-              print('Real build failure (steps > 0), not retrying.')
+
+          targets = [
+            ('package.yml', 'ios27-stage8-unified'),
+            ('build-appleid-userland.yml', 'ios27-clean-v1'),
+          ]
+          for wf, br in targets:
+            _, runs = api('GET', f'/actions/workflows/{wf}/runs?branch={br}&per_page=3')
+            if not runs.get('workflow_runs'):
+              print(f'[{wf}] No runs found on {br}')
+              continue
+            r = runs['workflow_runs'][0]
+            rid, st, conc, att = r['id'], r['status'], r['conclusion'], r.get('run_attempt', 1)
+            print(f'[{wf}] Latest run {rid} (attempt {att}): {st}/{conc}')
+            if st == 'completed' and conc == 'failure' and att < 10:
+              _, jobs = api('GET', f'/actions/runs/{rid}/jobs')
+              steps = len((jobs.get('jobs') or [{}])[0].get('steps') or [])
+              print(f'[{wf}] Job steps count: {steps}')
+              if steps == 0:
+                code, _ = api('POST', f'/actions/runs/{rid}/rerun')
+                print(f'[{wf}] Queue timeout (0/0) detected -> triggered rerun: HTTP {code}')
+              else:
+                print(f'[{wf}] Real build failure (steps > 0), not retrying.')
           PY
