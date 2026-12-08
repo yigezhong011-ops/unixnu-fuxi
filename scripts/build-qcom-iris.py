@@ -34,7 +34,7 @@ for source in sources:
             cmd.append(value)
         i += 1
     # -Os: the kernel's native text has little room left below the collection data.
-    cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only'] + ['-I' + str(d) for d in includes]
+    cmd += ['-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only'] + ['-I' + str(d) for d in includes]
     (out / (source.stem + '.command.json')).write_text(json.dumps(cmd, indent=2) + '\n')
     result = subprocess.run(cmd, cwd=recipe['directory'], text=True, capture_output=True)
     (out / (source.stem + '.log')).write_text(result.stdout + result.stderr)

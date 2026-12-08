@@ -151,7 +151,7 @@ def compile_from_record(rec, src, dst, extra=(), is_cpp=True):
             cmd.append(value)
         i += 1
     # round 70: -Os for every board object; the iris VPU code (~100 KiB) no longer fit below the collection data at -O2
-    cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
+    cmd += ['-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
     if is_cpp:
         cmd += ['-Wno-c99-designator', '-Wno-reorder-init-list',
                 '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']
@@ -367,10 +367,10 @@ def main():
         str(iris), str(OUT / 'qcom-iris'), '--tree', str(ROOT)], timeout=3600, text=True).splitlines() if line.startswith('OBJ ')]
     plat = ROOT / 'kits/Sm8550Platform'
     for stem in ('Sm8550VideoCc', 'Sm8550AppsSmmu'):
-        compile_from_record(c_rec, plat / (stem + '.c'), OUT / (stem + '.o'), extra=['-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os'], is_cpp=False)
+        compile_from_record(c_rec, plat / (stem + '.c'), OUT / (stem + '.o'), extra=['-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Oz'], is_cpp=False)
         video_objects.append(OUT / (stem + '.o'))
     iris_inc = ['-I', pkg, '-I', iris / 'include', '-I', iris / 'kernel', '-I', iris / 'shim', '-I', iris / 'deps/linux/drivers/media/platform/qcom/iris',
-                '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os']
+                '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Oz']
     for src in (pkg / 'VideoProbe.cpp', pkg / 'VideoToolboxProbe.cpp', iris / 'kernel/IrisMedia.cpp', iris / 'kernel/VtHost.cpp', iris / 'kernel/VtParavirt.cpp'):
         compile_from_record(cxx_rec, src, OUT / (src.stem + '.o'), extra=iris_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
@@ -383,7 +383,7 @@ def main():
     require((qbt / 'include/qbt.h').is_file(), f'missing {qbt}/include/qbt.h (QcaBluetooth)')
     bt_objects = [Path(line.split(' ', 1)[1]) for line in subprocess.check_output(['python3', str(DEVICE / 'scripts/build-qca-bluetooth.py'),
         str(qbt), str(OUT / 'qca-bluetooth'), '--tree', str(ROOT)], timeout=3600, text=True).splitlines() if line.startswith('OBJ ')]
-    bt_inc = ['-I', pkg, '-I', qbt / 'include', '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os', '-Wno-error', '-w']
+    bt_inc = ['-I', pkg, '-I', qbt / 'include', '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Oz', '-Wno-error', '-w']
     compile_from_record(cxx_rec, pkg / 'BluetoothProbe.cpp', OUT / 'BluetoothProbe.o', extra=bt_inc, is_cpp=True)
     bt_objects.append(OUT / 'BluetoothProbe.o')  # BluetoothFirmware.c: built by build-sheng-source-storage.py
 
@@ -399,7 +399,7 @@ def main():
             run(['xcrun', 'ld', '-r', '-arch', 'arm64e',
                  '-rename_section', '__DATA', '__const', '__DATA', '__data', str(obj), '-o', str(tmp)])
             tmp.replace(obj)
-    modem_inc = ['-I', pkg, '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os', '-Wno-error', '-w']
+    modem_inc = ['-I', pkg, '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Oz', '-Wno-error', '-w']
     modem_objects = []
     for src_name in ('FuxiModemProbe.cpp', 'FuxiModemRmtfs.cpp', 'FuxiModemTftp.cpp', 'coachz_baseband.cpp'):
         src_p = pkg / src_name
