@@ -158,9 +158,11 @@ static void fuxi_hwdt_start(void) {
   if (secs < 5) return;
   if (secs > 32) secs = 32;   // Gunyah reserves values above 0x8000 ms
   (void)PE_parse_boot_argn("fuxi-hwdt-test", &fuxi_hwdt_test, sizeof(fuxi_hwdt_test));
-  (void)PE_parse_boot_argn("fuxi-hwdt-bark", &fuxi_hwdt_bark, sizeof(fuxi_hwdt_bark));
+  if (!PE_parse_boot_argn("fuxi-hwdt-bark", &fuxi_hwdt_bark, sizeof(fuxi_hwdt_bark))) fuxi_hwdt_bark = 1;
   (void)PE_parse_boot_argn("fuxi-hwdt-boot", &fuxi_hwdt_boot, sizeof(fuxi_hwdt_boot));
-  (void)PE_parse_boot_argn("fuxi-hwdt-stall", &fuxi_hwdt_stall, sizeof(fuxi_hwdt_stall));
+  // ios27 12-08: on by default (15 s, bark 1): the t=55 s hang keeps CPU0's timer ISR feeding Gunyah while every thread stalls,
+  // so only the stall watch can panic and let Gunyah bite into fastboot. fuxi-hwdt-stall=0 / fuxi-hwdt-bark=0 turn them off.
+  if (!PE_parse_boot_argn("fuxi-hwdt-stall", &fuxi_hwdt_stall, sizeof(fuxi_hwdt_stall))) fuxi_hwdt_stall = 15;
   if (fuxi_hwdt_stall && fuxi_hwdt_stall < 5) fuxi_hwdt_stall = 5;
   if (fuxi_hwdt_stall) {
     fuxi_hwdt_beat_call = thread_call_allocate(fuxi_hwdt_beat_fn, NULL);   // KPI; default group = HIGH
