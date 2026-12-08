@@ -243,7 +243,7 @@ index 0c9cfd9..dd49fc8 100644
 +	    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 +		return;
 +	}
-+	result = kernel_thread_start(qcom_usb_worker, NULL, &thread);
++	result = kernel_thread_start_priority(qcom_usb_worker, NULL, 92 /* BASEPRI_PREEMPT: EP0 must be served */, &thread);
 +	qcom_usb_worker_start_result = result;
 +	if (result == KERN_SUCCESS) {
 +		thread_deallocate(thread);

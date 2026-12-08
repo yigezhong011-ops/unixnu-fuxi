@@ -29,6 +29,7 @@ extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=2 (own
 extern "C" void sheng_battery_probe(void);
 extern "C" void sheng_audio_probe(void);     // AudioProbe.cpp (iOS 17 fuxi port), after the DSP; audio=0 turns it off
 extern "C" void native_fuxi_modem_probe(void); // FuxiModemProbe.cpp, boot-arg fuxi-modem=15
+extern "C" int qcom_reset_request(int mode); // BootUsbDebugGlue.c (mode 1 = fastboot)
 
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -191,6 +192,22 @@ void native_hid_input_probe(void) {
             thread_t modemThread = THREAD_NULL;
             if (kernel_thread_start([](void *, wait_result_t) { native_fuxi_modem_probe(); }, nullptr, &modemThread) == KERN_SUCCESS && modemThread) {
                 thread_deallocate(modemThread);
+            }
+        }
+    }
+    {
+        unsigned autoFbSecs = 0;
+        if (PE_parse_boot_argn("fuxi-auto-fb", &autoFbSecs, sizeof autoFbSecs) && autoFbSecs >= 30) {
+            thread_t fbThread = THREAD_NULL;
+            if (kernel_thread_start([](void *arg, wait_result_t) {
+                unsigned secs = (unsigned)(uintptr_t)arg;
+                IOLog("[fuxi-autofb] armed: rebooting to fastboot in %u s\n", secs);
+                for (unsigned i = 0; i < secs; ++i) IOSleep(1000);
+                IOLog("[fuxi-autofb] timeout (%u s) -> rebooting to fastboot\n", secs);
+                IOSleep(100);
+                qcom_reset_request(1);
+            }, (void *)(uintptr_t)autoFbSecs, &fbThread) == KERN_SUCCESS && fbThread) {
+                thread_deallocate(fbThread);
             }
         }
     }
