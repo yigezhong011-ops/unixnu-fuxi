@@ -20,48 +20,42 @@ jobs:
           fetch-depth: 1
       - name: install ipsw tool
         run: brew install blacktop/tap/ipsw
-      - name: decrypt 24A446 OS DMG
+      - name: decrypt 24A446 DMGs
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: raw-byte probe CommCenter and dyld_shared_cache on 043-70219-666.dmg
+      - name: scan dyld_shared_cache in Cryptex DMG (043-69319-711.dmg)
         run: |
           set +e
-          DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-70219-666.dmg' 2>/dev/null | head -n 1)
-          echo "OS_DMG=$DMG"
+          DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-69319-711.dmg' 2>/dev/null | head -n 1)
+          echo "CRYPTEX_DMG=$DMG"
           test -n "$DMG" || exit 1
-          rm -rf /tmp/ios27root && mkdir -p /tmp/ios27root
-          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27root "$DMG"
+          rm -rf /tmp/ios27cryptex && mkdir -p /tmp/ios27cryptex
+          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27cryptex "$DMG"
           python3 - << 'PY'
           import pathlib, re
-          root = pathlib.Path('/tmp/ios27root')
-          cc = root / 'System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter'
-          data = cc.read_bytes()
-          print(f'=== CommCenter ({len(data)} B) ===')
-          for pat in [b'Mav16', b'mav16', b'Mav25', b'mav25', b'BBUEUR10', b'Programmer', b'J121', b'V57']:
-              hits = re.findall(rb'[\x20-\x7e]{0,40}' + pat + rb'[\x20-\x7e]{0,60}', data)
-              uniq = list(dict.fromkeys(h.decode('ascii', 'ignore') for h in hits))
-              print(f'  {pat.decode()}: total={len(hits)} unique={len(uniq)}')
-              for u in uniq[:15]:
-                  print('   ', u)
-
-          print('\n=== dyld_shared_cache* (libTelephonyUtil / BasebandManager / Mav16 / Mav25 / J121 / V57) ===')
-          caches = sorted((root / 'System/Library/Caches/com.apple.dyld').glob('dyld_shared_cache_arm64e*'))
-          print('Cache files:', [c.name for c in caches])
-          rx = re.compile(rb'[\x20-\x7e]{0,30}(?:BBUEUR10|Mav16|mav16|Mav25|mav25|J121AP|V57AP|AppleBasebandPCI|BasebandManager)[\x20-\x7e]{0,50}')
-          seen = {}
+          root = pathlib.Path('/tmp/ios27cryptex')
+          caches = sorted(root.rglob('dyld_shared_cache_arm64e*'))
+          print('Cache files:', [str(c.relative_to(root)) for c in caches])
+          keys = ['Mav16', 'mav16', 'Mav25', 'mav25', 'Mav24', 'mav24', 'BBUEUR10', 'J121AP', 'V57AP', 'AppleBasebandPCI', 'libTelephonyUtil']
+          rx = re.compile(rb'[\x20-\x7e]{0,25}(?:' + b'|'.join(k.encode() for k in keys) + rb')[\x20-\x7e]{0,45}')
+          counts = {k: 0 for k in keys}
+          samples = {k: [] for k in keys}
+          seen = {k: set() for k in keys}
           for c in caches:
+              if not c.is_file(): continue
               b = c.read_bytes()
               for m in rx.finditer(b):
                   s = m.group().decode('ascii', 'ignore')
-                  for k in ['BBUEUR10', 'Mav16', 'mav16', 'Mav25', 'mav25', 'J121AP', 'V57AP', 'AppleBasebandPCI', 'BasebandManager']:
+                  for k in keys:
                       if k in s:
-                          seen.setdefault(k, set())
-                          if len(seen[k]) < 15:
+                          counts[k] += 1
+                          if len(samples[k]) < 15 and s not in seen[k]:
                               seen[k].add(s)
-          for k, vals in seen.items():
-              print(f'  [{k}] ({len(vals)} samples):')
-              for v in sorted(vals)[:12]:
-                  print('   ', v)
+                              samples[k].append(s)
+          for k in keys:
+              print(f'=== [{k}] count={counts[k]} ===')
+              for s in samples[k]:
+                  print(' ', s)
           PY
-          hdiutil detach /tmp/ios27root || true
+          hdiutil detach /tmp/ios27cryptex || true
