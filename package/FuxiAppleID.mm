@@ -5,7 +5,10 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
@@ -308,25 +311,75 @@ static NSURLRequest *fuxi_aa_url_request(id self, SEL _cmd) {
     return req;
 }
 
+static bool fuxi_load_absinthe_relay(char *hostOut, size_t hostCap, uint16_t *portOut) {
+    static const char *const kPaths[] = {
+        "/private/var/db/fuxi-absinthe-relay.txt",
+        "/private/var/ngpu/etc/absinthe-relay.txt",
+    };
+    for (size_t i = 0; i < sizeof(kPaths) / sizeof(kPaths[0]); ++i) {
+        FILE *f = fopen(kPaths[i], "r");
+        if (!f) continue;
+        char line[128] = {0};
+        const char *got = fgets(line, sizeof(line), f);
+        fclose(f);
+        if (!got) continue;
+        line[strcspn(line, "\r\n \t#")] = 0;
+        if (!line[0]) continue;
+        uint16_t port = 16969;
+        char *colon = strchr(line, ':');
+        if (colon) {
+            *colon = 0;
+            unsigned long p = strtoul(colon + 1, NULL, 10);
+            if (p > 0 && p <= 65535) port = (uint16_t)p;
+        }
+        if (!line[0]) continue;
+        strlcpy(hostOut, line, hostCap);
+        *portOut = port;
+        return true;
+    }
+    return false;
+}
+
 static NSData *fuxi_relay_absinthe_sign(NSData *payload) {
     if (!payload) return nil;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return nil;
-    struct timeval tv = {10, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(16969);
-    inet_pton(AF_INET, "192.168.1.25", &addr.sin_addr);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        close(fd);
+    char host[64] = {0};
+    uint16_t port = 16969;
+    if (!fuxi_load_absinthe_relay(host, sizeof(host), &port)) {
         return nil;
     }
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        return nil;
+    }
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return nil;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int crc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (crc != 0) {
+        if (errno != EINPROGRESS) {
+            close(fd);
+            return nil;
+        }
+        struct pollfd pfd = { fd, POLLOUT, 0 };
+        int prc = poll(&pfd, 1, 3000);
+        int soerr = 0;
+        socklen_t solen = sizeof(soerr);
+        if (prc <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &solen) != 0 || soerr != 0) {
+            close(fd);
+            return nil;
+        }
+    }
+    if (fl >= 0) fcntl(fd, F_SETFL, fl);
+    struct timeval tv = {8, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     char hdr[256];
     int hl = snprintf(hdr, sizeof(hdr),
-                      "POST /absinthe-sign HTTP/1.1\r\nHost: 192.168.1.25:16969\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
-                      (unsigned long)payload.length);
+                      "POST /absinthe-sign HTTP/1.1\r\nHost: %s:%u\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+                      host, (unsigned)port, (unsigned long)payload.length);
     send(fd, hdr, (size_t)hl, 0);
     if (payload.length > 0) send(fd, payload.bytes, payload.length, 0);
     NSMutableData *resp = [NSMutableData data];
@@ -365,7 +418,7 @@ static id fuxi_aa_serial_number(id self, SEL _cmd) {
     auto orig = (id (*)(id, SEL))gOrigAaSerial;
     id s = orig(self, _cmd);
     if ([s isKindOfClass:NSString.class] && [(NSString *)s length] > 0) return s;
-    return @"C02FX24A4460";
+    return @"HPXHP9DMWR";
 }
 
 static id fuxi_aa_response_init(id self, SEL _cmd, NSHTTPURLResponse *httpResp, NSData *data, BOOL isPlist) {
