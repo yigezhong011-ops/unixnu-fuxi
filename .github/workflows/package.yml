@@ -66,14 +66,17 @@ jobs:
             done
           else
             BREW_PREFIX="$(brew --prefix)"
+            brew tap blacktop/tap
+            brew trust blacktop/tap || true
             brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup openssl@3 blacktop/tap/ipsw
             {
               echo "$HOME/.cargo/bin"
+              echo "$BREW_PREFIX/opt/rustup/bin"
               echo "$BREW_PREFIX/opt/llvm/bin"
               echo "$BREW_PREFIX/opt/lld/bin"
               echo "$BREW_PREFIX/opt/bison/bin"
             } >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$BREW_PREFIX/opt/llvm/bin:$BREW_PREFIX/opt/lld/bin:$BREW_PREFIX/opt/bison/bin:$PATH"
+            export PATH="$HOME/.cargo/bin:$BREW_PREFIX/opt/rustup/bin:$BREW_PREFIX/opt/llvm/bin:$BREW_PREFIX/opt/lld/bin:$BREW_PREFIX/opt/bison/bin:$PATH"
             rustup toolchain install 1.98.0 --profile minimal --component rust-src
             ok=1
             for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
