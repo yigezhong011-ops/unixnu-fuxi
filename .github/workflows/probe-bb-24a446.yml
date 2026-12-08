@@ -24,58 +24,44 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: read-only probe Baseband and CommCenter across all DMGs
+      - name: raw-byte probe CommCenter and dyld_shared_cache on 043-70219-666.dmg
         run: |
           set +e
-          for DMG in $(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '*.dmg' -size +500M 2>/dev/null | sort); do
-            echo "================ DMG: $DMG ================"
-            rm -rf /tmp/ios27root && mkdir -p /tmp/ios27root
-            hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27root "$DMG"
-            R=/tmp/ios27root
-            echo "ROOT_LS: $(ls "$R" | tr '\n' ' ')"
-            if [ -d "$R/usr/standalone/firmware" ]; then
-              echo "=== 1. Baseband firmware dir & Info.plist ==="
-              ls -la "$R/usr/standalone/firmware/"
-              ls -la "$R/usr/standalone/firmware/Baseband/" 2>/dev/null || true
-              for d in "$R/usr/standalone/firmware/Baseband/"*; do
-                if [ -f "$d/Info.plist" ]; then
-                  echo "--- $d/Info.plist ---"
-                  plutil -p "$d/Info.plist" | grep -iE 'ChipId|Version|Product|Key|Board' | head -n 30
-                fi
-              done
-            fi
-            CC="$R/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter"
-            if [ -f "$CC" ]; then
-              echo "=== 2. CommCenter Mav16 / Mav25 ==="
-              ls -la "$CC"
-              echo -n "Mav16 count: "; strings -a "$CC" | grep -ci 'Mav16'
-              echo -n "Mav25 count: "; strings -a "$CC" | grep -ci 'Mav25'
-              echo "--- CommCenter Mav16 (first 25) ---"
-              strings -a "$CC" | grep -i 'Mav16' | head -n 25
-              echo "--- CommCenter Mav25 (first 25) ---"
-              strings -a "$CC" | grep -i 'Mav25' | head -n 25
-              echo "--- CommCenter BBUEUR/Programmer/J121/V57 (first 25) ---"
-              strings -a "$CC" | grep -iE 'BBUEUR|Programmer|J121|V57' | head -n 25
-            fi
-            if [ -d "$R/usr/libexec" ]; then
-              echo "=== 3. libexec & PrivateFrameworks ==="
-              ls "$R/usr/libexec" | grep -iE 'abm|bbupdater|BBU|comm|baseband'
-              ls "$R/System/Library/PrivateFrameworks" | grep -iE 'Baseband|ABM|Telephony'
-              echo "=== 4. BBUpdater & BasebandManager strings ==="
-              for f in "$R/usr/libexec/"*BBUpdater* "$R/usr/libexec/"*abm* "$R/System/Library/PrivateFrameworks/"*Baseband*/* "$R/System/Library/PrivateFrameworks/"*ABM*/*; do
-                if [ -f "$f" ]; then
-                  hits=$(strings -a "$f" 2>/dev/null | grep -iE 'Mav16|Mav25|BBUEUR10|Programmer' | head -n 20)
-                  if [ -n "$hits" ]; then
-                    echo "--- $f ---"
-                    echo "$hits"
-                  fi
-                fi
-              done
-            fi
-            echo "=== 5. libTelephonyUtil* / dyld cache check ==="
-            for f in $(find "$R/usr/lib" "$R/System/Library" -maxdepth 4 -name '*TelephonyUtil*' 2>/dev/null); do
-              echo "--- $f ---"
-              strings -a "$f" 2>/dev/null | grep -nE 'J121|D73|V57|mav1[0-9]|mav2[0-9]|Mav1[0-9]|Mav2[0-9]' | head -n 40
-            done
-            hdiutil detach /tmp/ios27root || true
-          done
+          DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-70219-666.dmg' 2>/dev/null | head -n 1)
+          echo "OS_DMG=$DMG"
+          test -n "$DMG" || exit 1
+          rm -rf /tmp/ios27root && mkdir -p /tmp/ios27root
+          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27root "$DMG"
+          python3 - << 'PY'
+          import pathlib, re
+          root = pathlib.Path('/tmp/ios27root')
+          cc = root / 'System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter'
+          data = cc.read_bytes()
+          print(f'=== CommCenter ({len(data)} B) ===')
+          for pat in [b'Mav16', b'mav16', b'Mav25', b'mav25', b'BBUEUR10', b'Programmer', b'J121', b'V57']:
+              hits = re.findall(rb'[\x20-\x7e]{0,40}' + pat + rb'[\x20-\x7e]{0,60}', data)
+              uniq = list(dict.fromkeys(h.decode('ascii', 'ignore') for h in hits))
+              print(f'  {pat.decode()}: total={len(hits)} unique={len(uniq)}')
+              for u in uniq[:15]:
+                  print('   ', u)
+
+          print('\n=== dyld_shared_cache* (libTelephonyUtil / BasebandManager / Mav16 / Mav25 / J121 / V57) ===')
+          caches = sorted((root / 'System/Library/Caches/com.apple.dyld').glob('dyld_shared_cache_arm64e*'))
+          print('Cache files:', [c.name for c in caches])
+          rx = re.compile(rb'[\x20-\x7e]{0,30}(?:BBUEUR10|Mav16|mav16|Mav25|mav25|J121AP|V57AP|AppleBasebandPCI|BasebandManager)[\x20-\x7e]{0,50}')
+          seen = {}
+          for c in caches:
+              b = c.read_bytes()
+              for m in rx.finditer(b):
+                  s = m.group().decode('ascii', 'ignore')
+                  for k in ['BBUEUR10', 'Mav16', 'mav16', 'Mav25', 'mav25', 'J121AP', 'V57AP', 'AppleBasebandPCI', 'BasebandManager']:
+                      if k in s:
+                          seen.setdefault(k, set())
+                          if len(seen[k]) < 15:
+                              seen[k].add(s)
+          for k, vals in seen.items():
+              print(f'  [{k}] ({len(vals)} samples):')
+              for v in sorted(vals)[:12]:
+                  print('   ', v)
+          PY
+          hdiutil detach /tmp/ios27root || true
