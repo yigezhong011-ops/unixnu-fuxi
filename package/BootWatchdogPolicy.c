@@ -97,7 +97,21 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  policy[0] = 0;
  strlcat(policy, policy_head, sizeof(policy));
  if (enabled) strlcat(policy, policy_watchdogd, sizeof(policy));
- if (lite) for (const char *c = lite_jobs; *c;) { if ((error = append_job(&c))) return error; }
+ /* fuxi baseband step 1 (Claude 2026-12-08): lite's list disables com.apple.CommCenter, so with the modem brought up
+  * (fuxi-modem != 0) CommCenter never runs ("CommCenter is NOT running at 120 s") and no host NAS client attaches. Keep it
+  * when the modem is on; every other lite job stays disabled. enable-jobs cannot do this: it appends a second key for the
+  * same job and does not fit the 994-byte command line next to fuxi-modem=15. */
+ unsigned modem = 0;
+ PE_parse_boot_argn("fuxi-modem", &modem, sizeof(modem));
+ if (lite) for (const char *c = lite_jobs; *c;) {
+  static const char commcenter[] = "com.apple.CommCenter";
+  if (modem && !strncmp(c, commcenter, sizeof(commcenter) - 1) && (c[sizeof(commcenter) - 1] == ',' || !c[sizeof(commcenter) - 1])) {
+   c += sizeof(commcenter) - 1;
+   if (*c == ',') ++c;
+   continue;
+  }
+  if ((error = append_job(&c))) return error;
+ }
  if (lite == 2) {
   const char *icon_agent = "com.apple.iconservices.iconservicesagent";
   if ((error = append_job(&icon_agent))) return error;
