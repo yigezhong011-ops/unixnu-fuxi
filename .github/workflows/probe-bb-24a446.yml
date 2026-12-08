@@ -24,22 +24,42 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: fast grep dyld_shared_cache in Cryptex DMG (043-69319-711.dmg)
+      - name: extract baseband dylibs & check OS BBUpdater
         run: |
           set +e
-          DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-69319-711.dmg' 2>/dev/null | head -n 1)
-          echo "CRYPTEX_DMG=$DMG"
-          test -n "$DMG" || exit 1
-          rm -rf /tmp/ios27cryptex && mkdir -p /tmp/ios27cryptex
-          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27cryptex "$DMG"
-          FILES=$(find /tmp/ios27cryptex -type f -name 'dyld_shared_cache_arm64e*')
-          echo "CACHE_FILES:"
-          ls -lh $FILES
-          for k in Mav16 mav16 Mav25 mav25 Mav24 BBUEUR10 J121AP V57AP AppleBasebandPCI libTelephonyUtil; do
-            cnt=$(LC_ALL=C grep -aoF "$k" $FILES 2>/dev/null | wc -l | tr -d ' ')
-            echo "=== [$k] total_hits=$cnt ==="
-            if [ "$cnt" != "0" ]; then
-              LC_ALL=C grep -aF "$k" $FILES 2>/dev/null | tr '\0' '\n' | LC_ALL=C grep -aF "$k" | head -n 20 | cut -c 1-140
-            fi
+          OS_DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-70219-666.dmg' 2>/dev/null | head -n 1)
+          CRYPTEX_DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '043-69319-711.dmg' 2>/dev/null | head -n 1)
+          echo "OS_DMG=$OS_DMG"
+          echo "CRYPTEX_DMG=$CRYPTEX_DMG"
+          if [ -n "$OS_DMG" ]; then
+            rm -rf /tmp/ios27os && mkdir -p /tmp/ios27os
+            hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27os "$OS_DMG" >/dev/null
+            echo "=== 0. OS DMG /usr/libexec & /usr/sbin BBUpdater/abm/bb ==="
+            ls -la /tmp/ios27os/usr/libexec 2>/dev/null | grep -iE 'abm|bbu|baseband|comm' || true
+            ls -la /tmp/ios27os/usr/sbin 2>/dev/null | grep -iE 'abm|bbu|baseband|comm' || true
+            hdiutil detach /tmp/ios27os >/dev/null || true
+          fi
+          test -n "$CRYPTEX_DMG" || exit 1
+          rm -rf /tmp/ios27cryptex /tmp/bb_dylibs && mkdir -p /tmp/ios27cryptex /tmp/bb_dylibs
+          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint /tmp/ios27cryptex "$CRYPTEX_DMG" >/dev/null
+          DSC="/tmp/ios27cryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+          echo "=== 1. Baseband/ABM/Telephony dylibs in 24A446 DSC ==="
+          ipsw dyld info -l "$DSC" | grep -iE 'Baseband|ABM|Telephony|BBU|CoreTelephony'
+          echo "=== 2. Extracting key dylibs ==="
+          for name in AppleBasebandManager ABMHelper libTelephonyUtilDynamic.dylib BasebandManager CoreTelephony; do
+            ipsw dyld extract "$DSC" "$name" -o /tmp/bb_dylibs 2>&1 | head -n 5
           done
-          hdiutil detach /tmp/ios27cryptex || true
+          ls -lh /tmp/bb_dylibs
+          echo "=== 3. libTelephonyUtilDynamic model-to-chipset table (-C 3) ==="
+          for f in /tmp/bb_dylibs/*TelephonyUtil*; do
+            test -f "$f" || continue
+            echo "--- FILE: $(basename "$f") ---"
+            LC_ALL=C strings -n 4 "$f" 2>/dev/null | LC_ALL=C grep -nE -C 3 '^[A-Z][0-9]{2,3}AP$|Mav1[0-9]|Mav2[0-9]|mav1[0-9]|mav2[0-9]' | head -n 160
+          done
+          echo "=== 4. AppleBasebandManager / ABMHelper Mav16 & firmware path context ==="
+          for f in /tmp/bb_dylibs/*Baseband* /tmp/bb_dylibs/*ABM*; do
+            test -f "$f" || continue
+            echo "--- FILE: $(basename "$f") ---"
+            LC_ALL=C strings -n 4 "$f" 2>/dev/null | LC_ALL=C grep -nE -C 2 'Mav16|mav16|Mav25|mav25|BBUEUR|Programmer|firmware/Baseband|standalone/firmware' | head -n 160
+          done
+          hdiutil detach /tmp/ios27cryptex >/dev/null || true
