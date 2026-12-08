@@ -62,6 +62,7 @@ amfi-only-platform-code = 1
 "board-id" = 8
 
 [adt.product.string]
+"baseband-chipset" = "mav25"   # fuxi baseband step 1: Apple DeviceTree.v57ap value (24A446)
 "unique-model" = "V57AP"
 "product-name" = "iPhone 17"
 "product-description" = "iPhone 17"

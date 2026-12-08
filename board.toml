@@ -257,6 +257,24 @@ model = "V57AP"
 # V57AP's 402x874 pt (2622), so the status bar, widgets and SpringBoard are not squeezed; scanout stays 1:1.
 "artwork-device-subtype" = 2436
 
+# fuxi baseband step 1 (Claude 2026-12-08): launchd loads the cellular CommCenter job only when the device tree has /baseband
+# (_LimitLoadToDeviceTree baseband). Without it CommCenter never starts (stage 7 v4 log: "FUXI_DT: /baseband is NOT in the device
+# tree", "CommCenter is NOT running at 120 s", "0 host NAS clients") and AppleBaseband reports "config MISSING".
+# Values verbatim from Apple's own iOS 27 DeviceTree.v57ap.im4p (24A446, sha f529f752..., the profile's fetched DeviceTree):
+# /baseband device_type, compatible, class, config, default-options; /product baseband-chipset = mav25. Apple's GPIO/PMU/SPMI
+# function-* and phandle properties are left out: they point at Apple hardware fuxi does not have.
+# UniXNU's devicetree.py emits only defaults/options/product/buttons, so the workflow adds 'baseband' to that list.
+[adt.baseband.string]
+device_type = "baseband"
+compatible = "baseband,n41"
+
+[adt.baseband.u32]
+class = 3
+"default-options" = 4
+
+[adt.baseband.bytes]
+config = "fa000000f401000000000000e8030000640000006400000000000000000000000000000064000000"
+
 [adt.buttons.string]
 compatible = "buttons"
 device_type = "buttons"
