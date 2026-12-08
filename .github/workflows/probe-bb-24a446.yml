@@ -1,9 +1,6 @@
 name: probe-bb-24a446
 on:
   workflow_dispatch:
-  push:
-    branches: [ios27-stage8-bb-adt]
-    paths: ['.github/workflows/probe-bb-24a446.yml']
 jobs:
   probe:
     runs-on: macos-15
@@ -21,11 +18,11 @@ jobs:
       - name: decrypt 24A446 OS DMG
         working-directory: UniXNU-fuxi
         run: |
-          python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --keep-dmg
+          python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
       - name: read-only probe Baseband and CommCenter
         run: |
           set +e
-          DMG=$(find UniXNU/out UniXNU-fuxi -name '*.dmg' -size +500M 2>/dev/null | head -n 1)
+          DMG=$(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '*.dmg' -size +500M 2>/dev/null | head -n 1)
           echo "FOUND_DMG=$DMG"
           test -n "$DMG" || exit 1
           mkdir -p /tmp/ios27root
