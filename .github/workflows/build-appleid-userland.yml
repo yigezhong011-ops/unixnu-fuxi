@@ -68,95 +68,59 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          # 1. qemu/include/qemu/osdep.h: disable USE_MAP_JIT & HAVE_SPRR
-          p1 = Path('work/unicorn-src/qemu/include/qemu/osdep.h')
+          p1 = Path("work/unicorn-src/qemu/include/qemu/osdep.h")
           s1 = p1.read_text()
-          old1 = '#if defined(__APPLE__) && defined(HAVE_PTHREAD_JIT_PROTECT) && (defined(__arm__) || defined(__aarch64__))
-#define USE_MAP_JIT
-#endif'
-          assert old1 in s1, 'osdep.h anchor missing'
-          s1 = s1.replace(old1, '/* iOS SM8550: MAP_JIT returns EINVAL and no Apple SPRR */
-#undef USE_MAP_JIT
-#undef HAVE_SPRR', 1)
+          old1 = "#if defined(__APPLE__) && defined(HAVE_PTHREAD_JIT_PROTECT) && (defined(__arm__) || defined(__aarch64__))\n#define USE_MAP_JIT\n#endif"
+          assert old1 in s1, "osdep.h anchor missing"
+          s1 = s1.replace(old1, "/* iOS SM8550: MAP_JIT returns EINVAL and no Apple SPRR */\n#undef USE_MAP_JIT\n#undef HAVE_SPRR", 1)
           p1.write_text(s1)
 
-          # 2. qemu/accel/tcg/translate-all.c: 32MiB buffer, RW mmap, unconditional tb_exec_unlock, strict W^X mprotect
-          p2 = Path('work/unicorn-src/qemu/accel/tcg/translate-all.c')
+          p2 = Path("work/unicorn-src/qemu/accel/tcg/translate-all.c")
           s2 = p2.read_text()
-          assert '#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)' in s2, 'buf size anchor missing'
-          s2 = s2.replace('#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)', '#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (32 * MiB)', 1)
+          assert "#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)" in s2, "buf size anchor missing"
+          s2 = s2.replace("#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)", "#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (32 * MiB)", 1)
 
-          old_prot = '    int prot = PROT_WRITE | PROT_READ | PROT_EXEC;
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS;'
-          assert old_prot in s2, 'alloc_code_gen_buffer prot anchor missing'
-          s2 = s2.replace(old_prot, '    int prot = PROT_WRITE | PROT_READ;
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS;', 1)
+          old_prot = "    int prot = PROT_WRITE | PROT_READ | PROT_EXEC;\n    int flags = MAP_PRIVATE | MAP_ANONYMOUS;"
+          assert old_prot in s2, "alloc_code_gen_buffer prot anchor missing"
+          s2 = s2.replace(old_prot, "    int prot = PROT_WRITE | PROT_READ;\n    int flags = MAP_PRIVATE | MAP_ANONYMOUS;", 1)
 
-          old_unlock = '#ifdef HAVE_PTHREAD_JIT_PROTECT
-    tb_exec_unlock(cpu->uc);
-#endif'
-          assert old_unlock in s2, 'tb_gen_code unlock anchor missing'
-          s2 = s2.replace(old_unlock, '    tb_exec_unlock(cpu->uc);', 1)
+          old_unlock = "#ifdef HAVE_PTHREAD_JIT_PROTECT\n    tb_exec_unlock(cpu->uc);\n#endif"
+          assert old_unlock in s2, "tb_gen_code unlock anchor missing"
+          s2 = s2.replace(old_unlock, "    tb_exec_unlock(cpu->uc);", 1)
 
-          old_change = '''#if defined(__APPLE__) && defined(HAVE_PTHREAD_JIT_PROTECT) && defined(HAVE_SPRR) && (defined(__arm__) || defined(__aarch64__))
-static bool tb_exec_is_locked(struct uc_struct *uc)
-{
-    return uc->current_executable;
-}
-
-static void tb_exec_change(struct uc_struct *uc, bool executable)
-{
-    assert(uc->current_executable == thread_executable());
-    if (uc->current_executable != executable) {
-        jit_write_protect(executable);
-        uc->current_executable = executable;
-        assert(
-            executable == thread_executable()
-        );
-    }
-}
-#else /* not needed on non-Darwin platforms */
-static bool tb_exec_is_locked(struct uc_struct *uc)
-{
-    return false;
-}
-
-static void tb_exec_change(struct uc_struct *uc, bool locked) {}
-#endif'''
-          new_change = '''static bool tb_exec_is_locked(struct uc_struct *uc)
-{
-    return uc->current_executable;
-}
-
-static void tb_exec_change(struct uc_struct *uc, bool executable)
-{
-    TCGContext *tcg_ctx = uc->tcg_ctx;
-    if (!tcg_ctx || !tcg_ctx->code_gen_buffer || !tcg_ctx->code_gen_buffer_size) {
-        return;
-    }
-    if (uc->current_executable != executable) {
-        int prot = executable ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE);
-        mprotect(tcg_ctx->code_gen_buffer, tcg_ctx->code_gen_buffer_size, prot);
-        uc->current_executable = executable;
-    }
-}'''
-          assert old_change in s2, 'tb_exec_change anchor missing'
-          s2 = s2.replace(old_change, new_change, 1)
+          old_change_start = "#if defined(__APPLE__) && defined(HAVE_PTHREAD_JIT_PROTECT) && defined(HAVE_SPRR) && (defined(__arm__) || defined(__aarch64__))"
+          old_change_end = "static void tb_exec_change(struct uc_struct *uc, bool locked) {}\n#endif"
+          i0 = s2.index(old_change_start)
+          i1 = s2.index(old_change_end, i0) + len(old_change_end)
+          new_change = "\n".join([
+              "static bool tb_exec_is_locked(struct uc_struct *uc)",
+              "{",
+              "    return uc->current_executable;",
+              "}",
+              "",
+              "static void tb_exec_change(struct uc_struct *uc, bool executable)",
+              "{",
+              "    TCGContext *tcg_ctx = uc->tcg_ctx;",
+              "    if (!tcg_ctx || !tcg_ctx->code_gen_buffer || !tcg_ctx->code_gen_buffer_size) {",
+              "        return;",
+              "    }",
+              "    if (uc->current_executable != executable) {",
+              "        int prot = executable ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE);",
+              "        mprotect(tcg_ctx->code_gen_buffer, tcg_ctx->code_gen_buffer_size, prot);",
+              "        uc->current_executable = executable;",
+              "    }",
+              "}",
+          ])
+          s2 = s2[:i0] + new_change + s2[i1:]
           p2.write_text(s2)
 
-          # 3. qemu/accel/tcg/cpu-exec.c: tb_exec_unlock before tb_add_jump
-          p3 = Path('work/unicorn-src/qemu/accel/tcg/cpu-exec.c')
+          p3 = Path("work/unicorn-src/qemu/accel/tcg/cpu-exec.c")
           s3 = p3.read_text()
-          old3 = '    if (last_tb) {
-        tb_add_jump(last_tb, tb_exit, tb);
-    }'
-          assert old3 in s3, 'cpu-exec.c tb_add_jump anchor missing'
-          s3 = s3.replace(old3, '    if (last_tb) {
-        tb_exec_unlock(cpu->uc);
-        tb_add_jump(last_tb, tb_exit, tb);
-    }', 1)
+          old3 = "    if (last_tb) {\n        tb_add_jump(last_tb, tb_exit, tb);\n    }"
+          assert old3 in s3, "cpu-exec.c tb_add_jump anchor missing"
+          s3 = s3.replace(old3, "    if (last_tb) {\n        tb_exec_unlock(cpu->uc);\n        tb_add_jump(last_tb, tb_exit, tb);\n    }", 1)
           p3.write_text(s3)
-          print('All 3 Unicorn W^X patches applied cleanly.')
+          print("All 3 Unicorn W^X patches applied cleanly.")
           PY
 
       - name: Cross-compile libunicorn_all.a (standard arm64 iOS, no PAC)
@@ -243,23 +207,23 @@ static void tb_exec_change(struct uc_struct *uc, bool executable)
           import hashlib, json, re, subprocess
           from pathlib import Path
 
-          out = Path('out')
+          out = Path("out")
           manifest = {}
-          for name in ['libFuxiAppleID.dylib', 'fuxi-fpengine']:
+          for name in ["libFuxiAppleID.dylib", "fuxi-fpengine"]:
             p = out / name
             sha = hashlib.sha256(p.read_bytes()).hexdigest()
-            cs = subprocess.run(['codesign', '-dvvv', str(p)], capture_output=True, text=True).stderr
-            m_id = re.search(r'^Identifier=(.+)$', cs, re.M)
-            m_cd = re.search(r'^CDHash=([0-9a-fA-F]+)$', cs, re.M)
-            lipo = subprocess.run(['lipo', '-info', str(p)], capture_output=True, text=True).stdout.strip()
+            cs = subprocess.run(["codesign", "-dvvv", str(p)], capture_output=True, text=True).stderr
+            m_id = re.search(r"^Identifier=(.+)$", cs, re.M)
+            m_cd = re.search(r"^CDHash=([0-9a-fA-F]+)$", cs, re.M)
+            lipo = subprocess.run(["lipo", "-info", str(p)], capture_output=True, text=True).stdout.strip()
             manifest[name] = {
-              'size': p.stat().st_size,
-              'sha256': sha,
-              'identifier': m_id.group(1) if m_id else '',
-              'cdhash': m_cd.group(1) if m_cd else '',
-              'lipo': lipo,
+              "size": p.stat().st_size,
+              "sha256": sha,
+              "identifier": m_id.group(1) if m_id else "",
+              "cdhash": m_cd.group(1) if m_cd else "",
+              "lipo": lipo,
             }
-          (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           print(json.dumps(manifest, indent=2))
           PY
 
