@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +57,15 @@ jobs:
           repository: UniXNU/QcaBluetooth
           ref: a47409377c4f150fa8a92e5c6199a1c9bb376e2b
           path: QcaBluetooth
+      - name: select Xcode 26 if installed
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          X26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$X26" ]; then
+            echo "Selecting $X26"
+            sudo xcode-select -s "$X26"
+          fi
+          xcodebuild -version
       - name: tools
         run: |
           if [ "${{ inputs.root_image_only }}" = "true" ]; then
