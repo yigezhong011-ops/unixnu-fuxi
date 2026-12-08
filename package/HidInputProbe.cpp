@@ -28,6 +28,7 @@ extern "C" void sheng_bluetooth_probe(void) __attribute__((weak_import));   // B
 extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=2 (own thread)
 extern "C" void sheng_battery_probe(void);
 extern "C" void sheng_audio_probe(void);     // AudioProbe.cpp (iOS 17 fuxi port), after the DSP; audio=0 turns it off
+extern "C" void native_fuxi_modem_probe(void); // FuxiModemProbe.cpp, boot-arg fuxi-modem=15
 
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -184,6 +185,15 @@ void native_hid_input_probe(void) {
     sheng_adsp_probe();
     sheng_battery_probe();
     sheng_audio_probe();
+    {
+        unsigned modemMode = 0;
+        if (PE_parse_boot_argn("fuxi-modem", &modemMode, sizeof modemMode) && modemMode != 0) {
+            thread_t modemThread = THREAD_NULL;
+            if (kernel_thread_start([](void *, wait_result_t) { native_fuxi_modem_probe(); }, nullptr, &modemThread) == KERN_SUCCESS && modemThread) {
+                thread_deallocate(modemThread);
+            }
+        }
+    }
     native_hid_load_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     if (!native_hid_load_status)
         native_hid_matching_load_status = OSKext::loadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver",
