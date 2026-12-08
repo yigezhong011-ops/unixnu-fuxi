@@ -399,6 +399,33 @@ void cleanToPoc(const void *start, size_t length)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+/* fuxi 2026-12-08: copies and clears for write-combined windows (the low metadata window, the carveouts),
+ * ported from AdspProbe.cpp (Stage 3H d243a19 wc-copy, round 21 zero). On iOS 27 memcpy into such a mapping
+ * hangs the thread (the ADSP load stopped at "first read OK, memcpy"; Stage 7 v2's modem thread stopped in
+ * buildMetadata the same way), and bzero uses DC ZVA, which a device/write-combine mapping does not take. */
+void wcCopy(volatile uint8_t *to, const uint8_t *from, size_t length)
+{
+    volatile uint8_t *dst8 = to;
+    const uint8_t *src8 = from;
+    size_t rem = length;
+    while (rem && ((reinterpret_cast<uintptr_t>(dst8) & 7u) || (reinterpret_cast<uintptr_t>(src8) & 7u))) { *dst8++ = *src8++; --rem; }
+    volatile uint64_t *dst64 = reinterpret_cast<volatile uint64_t *>(dst8);
+    const uint64_t *src64 = reinterpret_cast<const uint64_t *>(src8);
+    while (rem >= 8) { *dst64++ = *src64++; rem -= 8; }
+    dst8 = reinterpret_cast<volatile uint8_t *>(dst64);
+    src8 = reinterpret_cast<const uint8_t *>(src64);
+    while (rem--) *dst8++ = *src8++;
+}
+
+void wcZero(volatile uint8_t *to, uint64_t length)
+{
+    volatile uint8_t *z = to;
+    uint64_t left = length;
+    for (; left && (reinterpret_cast<uintptr_t>(z) & 7); --left) *z++ = 0;
+    for (; left >= 8; left -= 8, z += 8) *reinterpret_cast<volatile uint64_t *>(z) = 0;
+    for (; left; --left) *z++ = 0;
+}
+
 /* ---- windows and registers ---- */
 
 bool mapWindow(Window &window, uint64_t base, uint64_t size, IOOptionBits cache = kIOMapInhibitCache)
@@ -863,11 +890,11 @@ int loadSegments(Image &image, uint64_t base, uint64_t region_size)
                 rc = -5;
                 break;
             }
-            memcpy(to + done, bounce, chunk);
+            wcCopy(to + done, bounce, chunk);
             done += chunk;
         }
         if (!rc && segment.memory_size > segment.file_size)
-            bzero(to + segment.file_size, static_cast<size_t>(segment.memory_size - segment.file_size));
+            wcZero(to + segment.file_size, segment.memory_size - segment.file_size);
         if (!rc) ++gOwner.loaded_segments;
     }
     __asm__ volatile("dsb sy" ::: "memory");
@@ -2246,7 +2273,7 @@ int pasPacked()
         /* The packed metadata goes to the secure world, in a buffer of its own. */
         if (allocDiagnosticMeta(blob, bytes)) {
             uint8_t *va = const_cast<uint8_t *>(blob.meta.va);
-            memcpy(va, packed, static_cast<size_t>(bytes));
+            wcCopy(va, packed, static_cast<size_t>(bytes));
             cleanToPoc(va, static_cast<size_t>(bytes));
             const uint64_t phys = blob.meta.phys;
             const uint32_t id = image ? 36u : fuxi_modem_pas_id(FuxiModemPasImageDtb);
@@ -2475,7 +2502,7 @@ int slotPas()
             continue;
         }
         uint8_t *target = const_cast<uint8_t *>(slot_image.meta.va);
-        memcpy(target, va, static_cast<size_t>(bytes));
+        wcCopy(target, va, static_cast<size_t>(bytes));
         cleanToPoc(target, static_cast<size_t>(bytes));
         const uint64_t phys = slot_image.meta.phys;
         const uint32_t id = fuxi_modem_pas_id(FuxiModemPasImageDtb);
@@ -2587,7 +2614,7 @@ int pasFixedFirst()
             const size_t chunk = segment.file_size - done < kImageChunk ? static_cast<size_t>(segment.file_size - done)
                                                                          : kImageChunk;
             if (fuxi_adsp_fw_read(blob.file, segment.file_offset + done, bounce, chunk)) break;
-            memcpy(to + done, bounce, chunk);
+            wcCopy(to + done, bounce, chunk);
             done += chunk;
         }
         written += segment.file_size;

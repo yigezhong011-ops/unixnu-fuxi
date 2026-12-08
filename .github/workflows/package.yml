@@ -41,6 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Mrioosts/UniXNU
+          ref: e6363b89b1dfa90770da61033a337e2fd5e81680
           path: UniXNU
           submodules: recursive
       - name: update Adreno740 to upstream PR #37 (fabdf17)

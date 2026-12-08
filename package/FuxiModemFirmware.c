@@ -53,10 +53,19 @@ static int partitionRead(void *context, uint64_t offset, void *to, size_t length
         const uint64_t lba = offset / 4096;
         const size_t within = (size_t)(offset % 4096);
         if (!within && length >= 4096) {
-            const uint32_t n = length / 4096 > 256 ? 256 : (uint32_t)(length / 4096);
-            if (!native_ufs_part_read(p->lun, p->first + lba, n, out)) return EIO;
-            out += (size_t)n * 4096; offset += (uint64_t)n * 4096; length -= (size_t)n * 4096;
-            continue;
+            /* fuxi 2026-12-08, ported from FuxiAdspFirmware.cpp (Stage 3H d243a19): stay within a single
+             * 16 KiB physical page (<= 4 blocks) so native_ufs_part_read never crosses non-contiguous
+             * page boundaries. */
+            const size_t pageRem = 16384u - ((uintptr_t)out & 16383u);
+            const uint32_t maxPageBlocks = (uint32_t)(pageRem / 4096u);
+            if (maxPageBlocks > 0) {
+                uint32_t n = (uint32_t)(length / 4096u);
+                if (n > maxPageBlocks) n = maxPageBlocks;
+                if (n > 4u) n = 4u;
+                if (!native_ufs_part_read(p->lun, p->first + lba, n, out)) return EIO;
+                out += (size_t)n * 4096; offset += (uint64_t)n * 4096; length -= (size_t)n * 4096;
+                continue;
+            }
         }
         if (p->cached != lba) {
             p->cached = UINT64_MAX;
@@ -64,7 +73,24 @@ static int partitionRead(void *context, uint64_t offset, void *to, size_t length
             p->cached = lba;
         }
         const size_t take = 4096 - within < length ? 4096 - within : length;
-        memcpy(out, p->block + within, take);
+        /* fuxi 2026-12-08, ported from AdspProbe.cpp (Stage 3H d243a19): a volatile, aligned copy instead of
+         * memcpy. The destination can be the modem's low metadata window, an IODeviceMemory mapping made
+         * write-combined (FuxiModemProbe.cpp mapLowMeta); memcpy into such a mapping hangs the calling thread
+         * on iOS 27 (the ADSP load stopped at "first read OK, memcpy" the same way), and Stage 7 v2 stopped
+         * right after "the low metadata window is 81480000", inside buildMetadata, whose hash copy lands at
+         * window + 148, unaligned. */
+        {
+            volatile uint8_t *dst8 = out;
+            const uint8_t *src8 = p->block + within;
+            size_t rem = take;
+            while (rem && (((uintptr_t)dst8 & 7u) || ((uintptr_t)src8 & 7u))) { *dst8++ = *src8++; --rem; }
+            volatile uint64_t *dst64 = (volatile uint64_t *)dst8;
+            const uint64_t *src64 = (const uint64_t *)src8;
+            while (rem >= 8) { *dst64++ = *src64++; rem -= 8; }
+            dst8 = (volatile uint8_t *)dst64;
+            src8 = (const uint8_t *)src64;
+            while (rem--) *dst8++ = *src8++;
+        }
         out += take; offset += take; length -= take;
     }
     return 0;
