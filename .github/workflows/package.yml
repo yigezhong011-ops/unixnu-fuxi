@@ -48,7 +48,7 @@ jobs:
         run: |
           f=UniXNU/scripts/unixnu/devicetree.py
           grep -q "for name in ('defaults', 'options', 'product', 'buttons'):" "$f"
-          sed -i "s/for name in ('defaults', 'options', 'product', 'buttons'):/for name in ('defaults', 'options', 'product', 'buttons', 'baseband'):/" "$f"
+          sed -i '' "s/for name in ('defaults', 'options', 'product', 'buttons'):/for name in ('defaults', 'options', 'product', 'buttons', 'baseband'):/" "$f"
           grep -q "'buttons', 'baseband'" "$f"
       - name: update Adreno740 to upstream PR #37 (fabdf17)
         run: |
