@@ -104,7 +104,6 @@ struct native_cpufreq_rec *native_cpufreq_ring;
 volatile uint32_t native_cpufreq_count;
 // fuxi: every one of these is linked into the fuxi kernel, so they are strong references (no &sym checks below).
 extern volatile uint32_t native_adreno_method_stats[20][4];
-uint32_t native_adreno_submit_count(void);                    // Adreno740@fabdf17 NativeAdrenoUserClient.cpp
 extern volatile uint32_t native_hid_input_events[8];
 extern volatile int32_t native_keyboard_hid_stats[6];
 extern volatile uint32_t native_thermal_info[9];
@@ -781,7 +780,7 @@ void governorThread(void *, wait_result_t) {
     };
     // Track all GPU submit methods (Method 5/19/21 via exported helper when linked, else [5]+[19]).
     auto gpuSubmitCount = [&]() -> uint32_t {
-        return native_adreno_submit_count();   // Method 5 + 19 (SubmitManifest) at Adreno740@fabdf17
+        return native_adreno_method_stats[5][0] + native_adreno_method_stats[19][0];
     };
     uint32_t hidCount = hidActivity();
     uint64_t frameAbs = 0, frameEnd = 0;

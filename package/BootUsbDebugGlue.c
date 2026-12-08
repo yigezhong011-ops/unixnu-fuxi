@@ -16,8 +16,15 @@ int
 qcom_reset_request(int mode)
 {
     if (mode == 1) {
-        struct br_arbiter a;
+        /* fuxi 2026-12-08: ee must be 0 (qcom,ee = <0>), as BootReset.c open_maps sets it. It was left as stack
+         * garbage: br_find then matched owner against it, and br_read8 added 0x8000 * ee to the observer channel,
+         * past the one mapped 4 KiB page. Whenever the garbage was not 0 the reboot-reason cell was never written
+         * (or the read faulted), and REBOOT-FASTBOOT came back as a plain reset into boot_b: the "USB automation
+         * works only sometimes" failure. The SPMI write is also retried, as one dropped/denied transaction
+         * (status bits 1..3) must not cost the host its fastboot. */
+        struct br_arbiter a = {0};
         struct br_found f;
+        a.ee = 0;
         a.core = (volatile uint32_t *)ml_io_map(0xc400000ULL, 0x3000ULL);
         a.cnfg = (volatile uint32_t *)ml_io_map(0xc42d000ULL, 0x4000ULL);
         if (a.core && a.cnfg && br_find(&a, &f) == 0 && f.owner == 0) {
@@ -26,7 +33,9 @@ qcom_reset_request(int mode)
             volatile uint32_t *chn = (volatile uint32_t *)ml_io_map(0xc500000ULL + BR_CHNL_APID_STRIDE * (unsigned)f.apid, 4096ULL);
             if (obs_page && chn) {
                 uint8_t before = 0xff, after = 0xff;
-                (void)br_set_bootloader((volatile uint32_t *)(obs_page + (off & 4095u)), chn, &a, 0, &before, &after);
+                /* Both pointers already select this APID (EE 0), so the core's apid argument is 0. */
+                for (int tries = 0; tries < 3; ++tries)
+                    if (br_set_bootloader((volatile uint32_t *)(obs_page + (off & 4095u)), chn, &a, 0, &before, &after) == 0) break;
             }
         }
     }
