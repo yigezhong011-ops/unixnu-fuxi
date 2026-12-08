@@ -30,7 +30,7 @@ jobs:
           CRYPTEX_DMG=$(find /tmp/cryptex_zip -name '043-69319-711.dmg' | head -n 1)
           ls -lh "$CRYPTEX_DMG"
           set +e
-          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' >/dev/null 2>&1 || 7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" '*dyld_shared_cache_arm64e*' >/dev/null 2>&1
+          7zz e -y -o/tmp/dsc "$CRYPTEX_DMG" 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e*' || 7zz e -y -r -o/tmp/dsc "$CRYPTEX_DMG" 'dyld_shared_cache_arm64e*'
           ls -lh /tmp/dsc | head -n 15
           DSC="/tmp/dsc/dyld_shared_cache_arm64e"
           if [ ! -f "$DSC" ]; then
