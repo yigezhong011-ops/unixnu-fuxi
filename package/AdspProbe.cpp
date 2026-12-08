@@ -119,6 +119,17 @@ void wake(uint32_t bits) {
     thread_wakeup((event_t)&gPending);
 }
 
+extern "C" __attribute__((weak)) void fuxi_modem_ipcc_id(uint32_t) {}
+extern "C" void fuxi_adsp_ipcc_id(uint32_t id) {
+    uint32_t bits = 0;
+    if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits = kEvSmp2p;
+    else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits = kEvGlink;
+    else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits = kEvAop;
+    else return;
+    native_adsp_stats[2] = native_adsp_stats[2] + 1;
+    wake(bits);
+}
+
 // ---- interrupts: acknowledge, record, wake ----
 void ipccIrq(void *) {
     uint32_t bits = 0;
@@ -128,7 +139,12 @@ void ipccIrq(void *) {
         wr(gIpcc, QCOM_IPCC_RECV_CLEAR, id);
         if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= kEvSmp2p;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
-        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) {
+            bits |= kEvAop;
+            fuxi_modem_ipcc_id(id);
+        } else {
+            fuxi_modem_ipcc_id(id);
+        }
     }
     native_adsp_stats[2] = native_adsp_stats[2] + 1;
     if (bits) wake(bits);
@@ -547,6 +563,7 @@ bool attachIrqs() {
         if (rc != kIOReturnNotReady || tries == 240) break;
         IOSleep(250);
     }
+    if (rc == (int)kIOReturnExclusiveAccess) rc = 0;  // FuxiModemProbe holds SPI 229 and forwards via fuxi_adsp_ipcc_id
     if (rc) {fail(StDoorbells, rc); return false;}
     if (armcpu_spi_attach(32 + kSpiRsc, false, rscIrq, nullptr, nullptr, nullptr)) native_adsp_stats[15] |= 0x80 << 16;
     const uint32_t enable[3] = {qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),
