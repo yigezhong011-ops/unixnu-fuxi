@@ -30,13 +30,14 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: CommCenter firmware-update-data wait (round 13)
+      - name: CommCenter firmware-update-data wait (round 13b)
         run: |
           set +e
           brew install radare2 >/dev/null 2>&1; r2 -v | head -1
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
-          CC=$(find $M1/System/Library/Frameworks/CoreTelephony.framework $M1/System/Library/PrivateFrameworks -maxdepth 3 -name CommCenter -type f 2>/dev/null | head -1)
+          CC=$(find $M1 -xdev -name CommCenter -type f 2>/dev/null | head -1)
+          if [ -z "$CC" ]; then hdiutil detach $M1 >/dev/null; for D in UniXNU/out/ipsw/24A446/*.dmg; do hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 "$D" >/dev/null 2>&1 || continue; CC=$(find $M1 -xdev -name CommCenter -type f 2>/dev/null | head -1); echo "$D -> $CC"; [ -n "$CC" ] && break; hdiutil detach $M1 >/dev/null; done; fi
           echo "cc=$CC"; cp "$CC" /tmp/cc; hdiutil detach $M1 >/dev/null
           strings -a /tmp/cc | grep -n -i -E 'firmware update data|FirmwareUpdateData|boot\.mod|MAVBaseband|assetSetId|BBUpdater|abm-helper|getFirmware' | head -40
           for S in 'Get firmware update data timed out' 'Trying to lock assetSetId'; do
