@@ -30,33 +30,29 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: locate and disassemble (round 2)
+      - name: locate and disassemble (round 3)
         run: |
           set +e
-          ipsw version 2>/dev/null | head -2
           M1=/tmp/m1; M2=/tmp/m2; mkdir -p $M1 $M2
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M2 UniXNU/out/ipsw/24A446/043-70219-666.dmg >/dev/null
           AB=$M2/System/Library/PrivateFrameworks/ABMHelper.framework/Support/abm-helper
           otool -tvV "$AB" > /tmp/abm.dis
-          echo "=== abm-helper text (lines 150-300)"; sed -n '150,300p' /tmp/abm.dis
-          echo "=== abm-helper imports"; nm -um "$AB" | head -80
+          echo "=== abm-helper text (lines 1-150)"; sed -n '1,150p' /tmp/abm.dis
+          echo "=== abm-helper __text section"; otool -l "$AB" | grep -A6 'sectname __text' | head -8
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          echo "=== dsc str"
-          ipsw dsc str "$DSC" "Detected virtual device, so treating it as unknown Telephony product" 2>&1 | head -10
-          ipsw dsc str "$DSC" "Not allowed to host ABM Helper" 2>&1 | head -5
-          ADDR=$(ipsw dsc str "$DSC" "Detected virtual device, so treating it as unknown Telephony product" 2>/dev/null | grep -oE '0x[0-9a-f]{9,}' | head -n1)
-          echo "STR_ADDR=$ADDR"
-          if [ -n "$ADDR" ]; then
-            echo "=== xref"; ipsw dsc xref "$DSC" "$ADDR" --all 2>&1 | head -20
-            X=$(ipsw dsc xref "$DSC" "$ADDR" --all 2>/dev/null | grep -oE '0x[0-9a-f]{9,}' | grep -v "$ADDR" | head -n1)
-            echo "XREF=$X"
-            if [ -n "$X" ]; then
-              echo "=== symbol at xref"; ipsw dsc a2s "$DSC" "$X" 2>&1 | head -5
-              echo "=== offset of xref"; ipsw dsc a2o "$DSC" "$X" 2>&1 | head -5
-              START=$(printf '0x%x' $(( X - 0x200 )))
-              echo "=== disass from $START"; ipsw dsc disass "$DSC" --vaddr "$START" --count 200 --quiet 2>&1 | head -220
-            fi
-          fi
+          C=/tmp/dsc.a2s
+          echo "=== TelephonyUtil symbols (virtual/product/vmm)"
+          ipsw dsc symaddr "$DSC" --image libTelephonyUtilDynamic.dylib --cache $C 2>/dev/null | grep -iE 'irtual|vmm|TelephonyProduct|ProductType|isHost|HelperServer' | head -40
+          echo "=== ABMHelper symbols (allow/host/virtual)"
+          ipsw dsc symaddr "$DSC" --image ABMHelper --cache $C 2>/dev/null | grep -iE 'allow|host|irtual|product' | head -30
+          ADDR=0x1a7cd930a
+          echo "=== xref $ADDR"; ipsw dsc xref "$DSC" $ADDR --cache $C --all 2>&1 | grep -v '•' | head -20
+          for X in $(ipsw dsc xref "$DSC" $ADDR --cache $C --all 2>/dev/null | grep -oE '0x[0-9a-f]{9,}' | grep -v "$ADDR" | sort -u | head -3); do
+            echo "=== xref site $X"; ipsw dsc a2s "$DSC" $X --cache $C 2>&1 | grep -v '•' | head -3
+            ipsw dsc a2o "$DSC" $X 2>&1 | grep -v '•' | head -3
+            START=$(printf '0x%x' $(( X - 0x180 )))
+            ipsw dsc disass "$DSC" --vaddr $START --count 140 --cache $C --quiet 2>&1 | grep -v '•' | head -150
+          done
           hdiutil detach $M1 >/dev/null; hdiutil detach $M2 >/dev/null
           echo done
