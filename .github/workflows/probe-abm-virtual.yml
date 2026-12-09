@@ -30,29 +30,23 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: locate and disassemble (round 3)
+      - name: telephony baseband controller selectors (round 4)
         run: |
           set +e
-          M1=/tmp/m1; M2=/tmp/m2; mkdir -p $M1 $M2
+          M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
-          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M2 UniXNU/out/ipsw/24A446/043-70219-666.dmg >/dev/null
-          AB=$M2/System/Library/PrivateFrameworks/ABMHelper.framework/Support/abm-helper
-          otool -tvV "$AB" > /tmp/abm.dis
-          echo "=== abm-helper text (lines 1-150)"; sed -n '1,150p' /tmp/abm.dis
-          echo "=== abm-helper __text section"; otool -l "$AB" | grep -A6 'sectname __text' | head -8
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          C=/tmp/dsc.a2s
-          echo "=== TelephonyUtil symbols (virtual/product/vmm)"
-          ipsw dsc symaddr "$DSC" --image libTelephonyUtilDynamic.dylib --cache $C 2>/dev/null | grep -iE 'irtual|vmm|TelephonyProduct|ProductType|isHost|HelperServer' | head -40
-          echo "=== ABMHelper symbols (allow/host/virtual)"
-          ipsw dsc symaddr "$DSC" --image ABMHelper --cache $C 2>/dev/null | grep -iE 'allow|host|irtual|product' | head -30
-          ADDR=0x1a7cd930a
-          echo "=== xref $ADDR"; ipsw dsc xref "$DSC" $ADDR --cache $C --all 2>&1 | grep -v '•' | head -20
-          for X in $(ipsw dsc xref "$DSC" $ADDR --cache $C --all 2>/dev/null | grep -oE '0x[0-9a-f]{9,}' | grep -v "$ADDR" | sort -u | head -3); do
-            echo "=== xref site $X"; ipsw dsc a2s "$DSC" $X --cache $C 2>&1 | grep -v '•' | head -3
-            ipsw dsc a2o "$DSC" $X 2>&1 | grep -v '•' | head -3
-            START=$(printf '0x%x' $(( X - 0x180 )))
-            ipsw dsc disass "$DSC" --vaddr $START --count 140 --cache $C --quiet 2>&1 | grep -v '•' | head -150
+          IMG=libTelephonyBasebandDynamic.dylib
+          echo "=== exported TelephonyBaseband symbols"
+          ipsw dsc macho "$DSC" $IMG --symbols 2>/dev/null | grep -E 'TelephonyBaseband|CallMethod' | head -120
+          echo "=== disassembly around CallMethod calls"
+          ipsw dsc disass "$DSC" --image $IMG --quiet 2>/dev/null > /tmp/tb.dis
+          echo "lines: $(wc -l < /tmp/tb.dis)"
+          grep -n 'TelephonyBasebandControllerCallMethod' /tmp/tb.dis | head -5
+          grep -n 'bl.*TelephonyBasebandControllerCallMethod\|b.*TelephonyBasebandControllerCallMethod' /tmp/tb.dis | cut -d: -f1 | head -80 | while read L; do
+            echo "--- call at line $L"; sed -n "$((L-14)),$((L))p" /tmp/tb.dis
           done
-          hdiutil detach $M1 >/dev/null; hdiutil detach $M2 >/dev/null
+          echo "=== function headers"
+          grep -nE '^_?TelephonyBaseband[A-Za-z]*:|^[0-9a-fx]+ <_?TelephonyBaseband' /tmp/tb.dis | head -120
+          hdiutil detach $M1 >/dev/null
           echo done
