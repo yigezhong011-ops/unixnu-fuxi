@@ -30,20 +30,16 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: where boot.mod lives (round 7)
+      - name: libBasebandManager start stages (round 8)
         run: |
           set +e
-          M1=/tmp/m1; M2=/tmp/m2; mkdir -p $M1 $M2
+          M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
-          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M2 UniXNU/out/ipsw/24A446/043-70219-666.dmg >/dev/null
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          for S in 'boot.mod' 'failed to complete start stage' 'Get firmware update data timed out' 'No eUICC FwUpdateData' 'ServerNotReady'; do
-            echo "=== dsc str: $S"; ipsw dsc str "$DSC" "$S" 2>/dev/null | head -12
+          for IMG in libBasebandManager.dylib libBasebandManagerDAL.dylib libBasebandManagerICE.dylib; do
+            ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null > /tmp/s.txt
+            echo "=== $IMG strings: $(wc -l < /tmp/s.txt)"
+            grep -E '\.mod"|start stage|[Tt]imed? ?out|[Ww]aiting for|not ready|NotReady|IOService|AppleBaseband|bootstage|PCIControl|ConvergedIPC|Mav[0-9]|firmware|Firmware|preboot|personaliz|FwUpdate|eUICC|ACIPC|ABP|BootController|BootModule|boot stage|stage:' /tmp/s.txt | head -220
           done
-          echo "=== OS volume files containing boot.mod"
-          grep -rl --binary-files=binary -F 'boot.mod' $M2/System/Library $M2/usr/libexec $M2/usr/lib 2>/dev/null | head -30
-          echo "=== telephony bundles"
-          ls $M2/System/Library/Telephony* $M2/System/Library/PrivateFrameworks/*/CommCenter* 2>/dev/null | head -40
-          find $M2 -iname '*abm*' -o -iname '*BasebandManager*' 2>/dev/null | head -40
-          hdiutil detach $M1 >/dev/null; hdiutil detach $M2 >/dev/null
+          hdiutil detach $M1 >/dev/null
           echo done
