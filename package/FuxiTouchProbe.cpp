@@ -483,23 +483,40 @@ static bool simTick(Session &s) {
         // close-then-open can be compared with a relaxed one. For every tap: the first and the last display flip before the swipe
         // (ms after the tap) and how many flips there were; "last" is when the opening animation settled.
         static uint64_t cycleStart = 2000;
-        static unsigned k, gap = 350, flips0, flipsSeen, firstMs, lastMs, last;
+        // 12-10: a flip right after the tap can still be the previous close animation, so also report (a) when that close
+        // animation last moved (ms after the swipe began) and whether it was still moving when this tap landed, (b) flips during
+        // the 80 ms press, and (c) the longest pause between two flips while opening and where it started: a stall shows there.
+        static unsigned k, gap = 350, flips0, flipsSeen, firstMs, lastMs, last, prevCycleLen, closeLastMs, pressFlips, maxGap, maxGapAt;
+        static unsigned prevClose, prevMoving;
         static bool reported = true;
         const unsigned cycleLen = 1650 + gap;
-        if (ms >= cycleStart + cycleLen) {cycleStart += cycleLen; ++k; gap = (k & 1) ? 1500 : 350;}
+        if (ms >= cycleStart + cycleLen) {cycleStart += cycleLen; prevCycleLen = cycleLen; ++k; gap = (k & 1) ? 1500 : 350;}
         const unsigned t = (unsigned)(ms - cycleStart);
         const unsigned flips = native_legacy_direct[0];
         if (t < 80) {
             touch = true; pt.x = (k & 1) ? 6650 : 4150; pt.y = 22100;
-            if (reported) {reported = false; flips0 = last = flips; flipsSeen = firstMs = lastMs = 0;}
+            if (reported) {
+                reported = false;
+                prevClose = closeLastMs ? closeLastMs - 1400 : 0;
+                prevMoving = (k && closeLastMs + 40 >= prevCycleLen) ? 1 : 0;
+                flips0 = last = flips; flipsSeen = firstMs = lastMs = pressFlips = maxGap = maxGapAt = closeLastMs = 0;
+            }
+            if (flips != last) {last = flips; ++pressFlips;}
         } else if (t < 1400) {
-            if (flips != last) {last = flips; ++flipsSeen; if (!firstMs) firstMs = t; lastMs = t;}
+            if (flips != last) {
+                last = flips; ++flipsSeen;
+                if (!firstMs) firstMs = t; else if (t - lastMs > maxGap) {maxGap = t - lastMs; maxGapAt = lastMs;}
+                lastMs = t;
+            }
         } else {
             if (!reported) {
                 reported = true;
-                printf("[fuxi-tsim] app %u slot %u gap-before %u ms: first flip %u ms, settled %u ms, %u flip steps (%u frames)\n", k,
-                       (k & 1) ? 3u : 2u, k ? ((k & 1) ? 350u : 1500u) : 0u, firstMs, lastMs, flipsSeen, flips - flips0);
+                printf("[fuxi-tsim] app %u slot %u gap-before %u ms: first flip %u ms, settled %u ms, %u flip steps (%u frames); "
+                       "prev close moved until %u ms (moving at tap %u), press flips %u, longest pause %u ms at %u ms\n", k,
+                       (k & 1) ? 3u : 2u, k ? ((k & 1) ? 350u : 1500u) : 0u, firstMs, lastMs, flipsSeen, flips - flips0,
+                       prevClose, prevMoving, pressFlips, maxGap, maxGapAt);
             }
+            if (flips != last) {last = flips; closeLastMs = t;}
             if (t < 1650) {touch = true; pt.x = 5400; pt.y = 23800 - (int)((t - 1400) * 9000 / 250);}
         }
     } else {
