@@ -104,8 +104,12 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   * (fuxi-modem != 0) CommCenter never runs ("CommCenter is NOT running at 120 s") and no host NAS client attaches. Keep it
   * when the modem is on; every other lite job stays disabled. enable-jobs cannot do this: it appends a second key for the
   * same job and does not fit the 994-byte command line next to fuxi-modem=15. */
- unsigned modem = 0;
+ /* 12-09: only with fuxi-cc=1 (and the modem on). With fuxi-modem=15 alone CommCenter keeps SpringBoard at the Apple
+  * logo (v8c..v15, SpringBoard 3..11 MB), so the default stays lite's: CommCenter off, as in v5. */
+ unsigned modem = 0, cc = 0;
  PE_parse_boot_argn("fuxi-modem", &modem, sizeof(modem));
+ PE_parse_boot_argn("fuxi-cc", &cc, sizeof(cc));
+ if (!cc) modem = 0;
  if (lite) for (const char *c = lite_jobs; *c;) {
   static const char commcenter[] = "com.apple.CommCenter";
   if (modem && !strncmp(c, commcenter, sizeof(commcenter) - 1) && (c[sizeof(commcenter) - 1] == ',' || !c[sizeof(commcenter) - 1])) {
