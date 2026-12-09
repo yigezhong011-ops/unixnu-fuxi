@@ -30,26 +30,20 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: BootModule start condition (round 12b)
+      - name: CommCenter firmware-update-data wait (round 13)
         run: |
           set +e
+          brew install radare2 >/dev/null 2>&1; r2 -v | head -1
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
-          DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          ipsw dsc macho "$DSC" libBasebandManager.dylib --strings 2>/dev/null > /tmp/s.txt
-          grep -n -E 'BootModule|PT Reset|MobileAsset PT|assetSet|Locked|PT |\.PT|Firmware Path|bbfw|fw path|FW path|ACK|waiting|Waiting' /tmp/s.txt | head -80
-          for S in 0x2bf988ed7 0x2bf98986b 0x2bf988cf6; do
-            echo "=== xref $S"
-            ipsw dsc xref "$DSC" $S --image libBasebandManager.dylib 2>&1 | head -12 > /tmp/x.txt; cat /tmp/x.txt
-            for F in $(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | head -3); do
-              echo "--- a2f $F"; ipsw dsc a2f "$DSC" $F 2>&1 | head -3
-            done
+          CC=$(find $M1/System/Library/Frameworks/CoreTelephony.framework $M1/System/Library/PrivateFrameworks -maxdepth 3 -name CommCenter -type f 2>/dev/null | head -1)
+          echo "cc=$CC"; cp "$CC" /tmp/cc; hdiutil detach $M1 >/dev/null
+          strings -a /tmp/cc | grep -n -i -E 'firmware update data|FirmwareUpdateData|boot\.mod|MAVBaseband|assetSetId|BBUpdater|abm-helper|getFirmware' | head -40
+          for S in 'Get firmware update data timed out' 'Trying to lock assetSetId'; do
+            echo "=== $S"
+            r2 -q -e bin.relocs.apply=true -e anal.timeout=900 -c "aa; aar; f~str.Get_firmware; / $S; axt @@ hit*" /tmp/cc 2>&1 | head -20
           done
-          FN=$(ipsw dsc xref "$DSC" 0x2bf988ed7 --image libBasebandManager.dylib 2>/dev/null | grep -o -E '0x[0-9a-f]{9,}' | head -1)
-          if [ -n "$FN" ]; then
-            START=$(printf '0x%x' $(( FN - 0x200 )))
-            echo "=== disass around $FN"
-            ipsw dsc disass "$DSC" --vaddr $START --count 300 --image libBasebandManager.dylib 2>&1 | grep -v '^\s*$' | head -320
-          fi
-          hdiutil detach $M1 >/dev/null
+          A=$(r2 -q -e anal.timeout=900 -c "aa; aar; axt @@ str.Get_firmware_update_data_timed_out" /tmp/cc 2>/dev/null | grep -o -E '0x[0-9a-f]+' | head -1)
+          echo "ref=$A"
+          [ -n "$A" ] && r2 -q -e anal.timeout=900 -c "aa; aar; s $A; af; pdf~call,str.,cmp,mov w" /tmp/cc 2>&1 | head -150
           echo done
