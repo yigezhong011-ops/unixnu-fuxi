@@ -30,22 +30,20 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: what the baseband controller waits for (round 6)
+      - name: where boot.mod lives (round 7)
         run: |
           set +e
-          M1=/tmp/m1; mkdir -p $M1
+          M1=/tmp/m1; M2=/tmp/m2; mkdir -p $M1 $M2
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
+          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M2 UniXNU/out/ipsw/24A446/043-70219-666.dmg >/dev/null
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          IMG=libTelephonyBasebandDynamic.dylib
-          echo "=== cstrings of $IMG (IOKit / service / class / boot words)"
-          ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null | grep -i -E 'apple|baseband|service|match|class|boot|stage|ppm|cpms|acipc|abp|qmi|pci|mav|coachz|IO' | head -150
-          for F in 0x2c0bd5f18 0x2c0bd169c 0x2c0bd1a3c 0x2c0bd1e28 0x2c0bd24d4 0x2c0bd0d30; do
-            echo "=== function $F"
-            ipsw dsc disass "$DSC" --vaddr $F --count 160 --quiet 2>/dev/null | grep -E 'bl|adr|add	x[0-9], x[0-9], #|; "|cbz|cbnz|ret' | head -120
+          for S in 'boot.mod' 'failed to complete start stage' 'Get firmware update data timed out' 'No eUICC FwUpdateData' 'ServerNotReady'; do
+            echo "=== dsc str: $S"; ipsw dsc str "$DSC" "$S" 2>/dev/null | head -12
           done
-          echo "=== AppleBasebandManager / CommCenter boot module strings"
-          for B in AppleBasebandManager.framework/AppleBasebandManager libABMHelper.dylib ; do
-            echo "--- $B"; ipsw dsc macho "$DSC" "$B" --strings 2>/dev/null | grep -i -E 'boot\.mod|IOService|AppleBaseband|matching|wait|timed out|FwUpdate|eUICC' | head -60
-          done
-          hdiutil detach $M1 >/dev/null
+          echo "=== OS volume files containing boot.mod"
+          grep -rl --binary-files=binary -F 'boot.mod' $M2/System/Library $M2/usr/libexec $M2/usr/lib 2>/dev/null | head -30
+          echo "=== telephony bundles"
+          ls $M2/System/Library/Telephony* $M2/System/Library/PrivateFrameworks/*/CommCenter* 2>/dev/null | head -40
+          find $M2 -iname '*abm*' -o -iname '*BasebandManager*' 2>/dev/null | head -40
+          hdiutil detach $M1 >/dev/null; hdiutil detach $M2 >/dev/null
           echo done
