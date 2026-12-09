@@ -446,6 +446,55 @@ static bool drain(Session &s) {
     return true;
 }
 
+// fuxi-tsim=<s>: scripted touch for unattended smoothness runs (no finger on the panel). From <s> seconds after boot for 90 s
+// it publishes, in controller units, two unlock swipes up from the bottom edge, then a horizontal home-screen page swipe every
+// second (250 ms of contact, 8 ms steps, alternating direction), through the same publish() the FTM5 events take.
+// Real touches are not read while it runs. [fuxi-tsim] lines say when it starts and ends and how many swipes it made.
+static unsigned gSimStartS;
+static bool simTick(Session &s) {
+    if (!gSimStartS) return false;
+    uint64_t nowNs = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+    const uint64_t startNs = (uint64_t)gSimStartS * 1000000000ull;
+    if (nowNs < startNs) return false;
+    const uint64_t ms = (nowNs - startNs) / 1000000ull;
+    static unsigned state, swipes;   // state 0 before, 1 running, 2 done
+    static bool down;
+    if (state == 2) return false;
+    if (state == 0) {state = 1; printf("[fuxi-tsim] start at %u s: 2 unlock swipes, then page swipes for 90 s\n", gSimStartS);}
+    fts_point pt = {};
+    bool touch = false;
+    if (ms >= 90000) {
+        state = 2;
+        if (down) {publish(s, 0, &pt); native_touch_contacts = 0; down = false;}
+        printf("[fuxi-tsim] done: %u swipes, touch seq %u\n", swipes, native_touch_seq);
+        return false;
+    }
+    if (ms < 2000) {   // unlock: bottom edge up to mid screen in 250 ms, at 0 and at 1 s
+        const unsigned t = ms % 1000;
+        if (t < 250) {touch = true; pt.x = 5400; pt.y = 23800 - (int)(t * 11000 / 250);}
+    } else {
+        const uint64_t k = (ms - 2000) / 1000, t = (ms - 2000) % 1000;
+        if (t < 250) {
+            touch = true;
+            const int dx = (int)(t * 7200 / 250);
+            pt.x = (k & 1) ? 1800 + dx : 9000 - dx;
+            pt.y = 14000;
+        }
+    }
+    if (touch) {
+        pt.id = 0;
+        if (!down) {down = true; ++swipes;}
+        native_touch_contacts = 1;
+        publish(s, 1, &pt);
+    } else if (down) {
+        down = false;
+        native_touch_contacts = 0;
+        publish(s, 0, &pt);
+    }
+    return true;
+}
+
 static void touchThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "fuxi-touch");
     Session *s = static_cast<Session *>(IOMallocType(Session));
@@ -499,8 +548,10 @@ static void touchThread(void *, wait_result_t) {
                irqArmed ? 1u : 0u, s->spi.use_dma, s->spi.info.fifo_disabled, s->smmuSlot, s->smmuBank);
         uint32_t seen = gTouchIrqEvents;
         unsigned tick = 0;
+        PE_parse_boot_argn("fuxi-tsim", &gSimStartS, sizeof gSimStartS);
         for (;;) {
             native_touch_loop_step = 1;
+            if (simTick(*s)) {IOSleep(8); continue;}
             if (irqArmed) {
                 // FTM5 is delta-driven and stops asserting IRQ when a finger pauses mid-gesture;
                 // emit 60 Hz (16 ms) keepalive reports while contacts are held so SpringBoard's
