@@ -30,23 +30,22 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: telephony baseband controller selectors (round 4)
+      - name: telephony baseband controller selectors (round 5)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
           IMG=libTelephonyBasebandDynamic.dylib
-          echo "=== exported TelephonyBaseband symbols"
-          ipsw dsc macho "$DSC" $IMG --symbols 2>/dev/null | grep -E 'TelephonyBaseband|CallMethod' | head -120
-          echo "=== disassembly around CallMethod calls"
           ipsw dsc disass "$DSC" --image $IMG --quiet 2>/dev/null > /tmp/tb.dis
-          echo "lines: $(wc -l < /tmp/tb.dis)"
-          grep -n 'TelephonyBasebandControllerCallMethod' /tmp/tb.dis | head -5
-          grep -n 'bl.*TelephonyBasebandControllerCallMethod\|b.*TelephonyBasebandControllerCallMethod' /tmp/tb.dis | cut -d: -f1 | head -80 | while read L; do
-            echo "--- call at line $L"; sed -n "$((L-14)),$((L))p" /tmp/tb.dis
+          echo "lines: $(wc -l < /tmp/tb.dis)"; sed -n '1,6p' /tmp/tb.dis
+          echo "=== call sites of CallMethod 0x2c0bdad24 / Generic 0x2c0bd0038"
+          grep -n -i '2c0bdad24\|2c0bd0038' /tmp/tb.dis | head -80
+          for F in 0x2c0bd4e3c 0x2c0bd5de0 0x2c0bd73dc 0x2c0bd74ec 0x2c0bd7788 0x2c0bd78a4 0x2c0bd4cc4 0x2c0bd4b44 0x2c0bda4bc 0x2c0bda670 0x2c0bda880 0x2c0bd8244 0x2c0bd8128 0x2c0bd5a50; do
+            echo "=== function $F"
+            ipsw dsc disass "$DSC" --vaddr $F --count 90 --quiet 2>/dev/null | head -95
           done
-          echo "=== function headers"
-          grep -nE '^_?TelephonyBaseband[A-Za-z]*:|^[0-9a-fx]+ <_?TelephonyBaseband' /tmp/tb.dis | head -120
+          echo "=== CallMethod itself"
+          ipsw dsc disass "$DSC" --vaddr 0x2c0bdad24 --count 140 --quiet 2>/dev/null | head -145
           hdiutil detach $M1 >/dev/null
           echo done
