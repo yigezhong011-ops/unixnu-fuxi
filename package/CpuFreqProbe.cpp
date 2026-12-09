@@ -710,10 +710,11 @@ bool boostAdmitted(unsigned d, uint64_t nowNs, uint32_t stateKHz, uint32_t voted
 
 // Monotonic active thermal cap (% of non-turbo max) tuned for compact handheld thermal comfort (fuxi):
 // 100% below 70 C (unless over_any -> 75%), linearly ramping 100% -> 55% across 70..85 C and clamped to 50% at >= 85 C.
+int32_t gComfortStartMc = 70000;  // fuxi: cpufreq-comfort=<C> (>= 50) moves the ramp start; 1 = 70 C, 0 = off
 uint32_t thermalCapPercent(int32_t mc, bool overAny) {
     if (mc == kThermalNone) return 100u;
-    if (mc >= 85000) return 50u;
-    if (mc >= 70000) return 100u - (uint32_t)(((uint64_t)(mc - 70000) * 45ull) / 15000ull);
+    if (mc >= gComfortStartMc + 15000) return 50u;
+    if (mc >= gComfortStartMc) return 100u - (uint32_t)(((uint64_t)(mc - gComfortStartMc) * 45ull) / 15000ull);
     return overAny ? 75u : 100u;
 }
 
@@ -1268,6 +1269,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     unsigned comfort = 1;
     PE_parse_boot_argn("cpufreq-comfort", &comfort, sizeof(comfort));
     gComfortCap = (comfort != 0);
+    if (comfort >= 50 && comfort <= 95) gComfortStartMc = (int32_t)comfort * 1000;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("cpufreq-min", &minMHz, sizeof(minMHz));
