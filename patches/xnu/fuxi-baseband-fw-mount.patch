@@ -22,9 +22,9 @@ The preboot half needs /chosen/boot-manifest-hash, which this ADT does not carry
 +		/* From coachz_baseband_prepare: ABM and BBUpdater say why a boot failed only in %s messages, and CommCenter's QMUX trace prints
 +		 * every QMI message as private bytes; both stay private unless logd is told otherwise for the subsystem, before logd starts.
 +		 * With this those logs can hold device identifiers: they stay on this machine. fuxi: Level Debug as well,
-+		 * since ABM (com.apple.telephony.abm) printed no line at all with the privacy keys alone. */
++		 * since ABM printed no line at all with the privacy keys alone: on iOS 27 its subsystem is com.apple.AppleBasebandServices. */
 +		static const char *const bbfw_logging_paths[] = {"/private/var/preferences/Logging/Subsystems/com.apple.telephony.abm.plist",
-+		                                                 "/private/var/preferences/Logging/Subsystems/com.apple.telephony.bb.plist", "/private/var/preferences/Logging/Subsystems/com.apple.CommCenter.plist"};
++		                                                 "/private/var/preferences/Logging/Subsystems/com.apple.telephony.bb.plist", "/private/var/preferences/Logging/Subsystems/com.apple.CommCenter.plist", "/private/var/preferences/Logging/Subsystems/com.apple.AppleBasebandServices.plist", "/private/var/preferences/Logging/Subsystems/com.apple.AppleBasebandManager.plist"};
 +		static const char bbfw_logging[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>DEFAULT-OPTIONS</key><dict>"
 +		    "<key>Level</key><dict><key>Enable</key><string>Debug</string><key>Persist</key><string>Debug</string></dict>"
 +		    "<key>Enable-Private-Data</key><true/><key>Privacy-Enable-Level</key><string>Private</string></dict></dict></plist>\n";
