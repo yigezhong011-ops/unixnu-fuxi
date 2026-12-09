@@ -30,26 +30,24 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: where the MAVBasebandAssets asset lives (round 10)
+      - name: who waits in boot.mod (round 11)
         run: |
           set +e
-          ls -la UniXNU/out/ipsw/24A446/ 2>/dev/null | head -30
-          for D in UniXNU/out/ipsw/24A446/*.dmg; do
-            M=/tmp/m$RANDOM; mkdir -p $M
-            hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M "$D" >/dev/null 2>&1 || { echo "=== $D: attach failed"; continue; }
-            echo "=== $D"
-            find $M -maxdepth 8 \( -iname '*BasebandAssets*' -o -iname '*.bbfw' -o -iname 'Mav2*' -o -iname '*MobileAsset*Baseband*' \) 2>/dev/null | head -20
-            find $M -maxdepth 4 -type d \( -iname 'PreinstalledAssets*' -o -iname 'MobileAsset' -o -iname 'AssetsV2' \) 2>/dev/null | head -10
-            hdiutil detach $M >/dev/null 2>&1
-          done
-          ls -R "$RUNNER_TEMP/fuxi-raw" 2>/dev/null | grep -i -E 'baseband|bbfw|mav2|asset' | head -20
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          for IMG in libBasebandManager.dylib libBasebandManagerDAL.dylib; do
-            ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null > /tmp/s.txt
-            echo "=== $IMG path strings"
-            grep -E '/usr/standalone|/private/var|/System/Library|FW base|[Ff]irmware [Pp]ath|PreinstalledAssets|AssetsV2|bbfw|\.plist|fallback|[Ff]allback|asset' /tmp/s.txt | head -80
+          ipsw dsc --help 2>&1 | head -40
+          for S in "Get firmware update data timed out" "failed to complete start stage" "Determined that there is low chance"; do
+            echo "=== str: $S"
+            ipsw dsc str "$DSC" "$S" 2>&1 | head -8
           done
+          for IMG in libCommCenterBase.dylib libBasebandManager.dylib libBasebandSharedServices.dylib CoreTelephony; do
+            ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null > /tmp/s.txt
+            echo "=== $IMG"
+            grep -n -E 'firmware update data|GetFirmwareUpdate|FirmwareUpdateInfo|start stage|boot\.mod|bootModule|BootModule|kBoot|stage %s|Stage %s' /tmp/s.txt | head -30
+          done
+          ADDR=$(ipsw dsc str "$DSC" "Get firmware update data timed out" 2>/dev/null | grep -o -E '0x[0-9a-f]+' | head -1)
+          echo "addr=$ADDR"
+          [ -n "$ADDR" ] && ipsw dsc xref "$DSC" $ADDR 2>&1 | head -20
           hdiutil detach $M1 >/dev/null
           echo done
