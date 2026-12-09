@@ -1,0 +1,25 @@
+fuxi baseband firmware folder over /usr/standalone/firmware (fuxi iOS 27).
+
+Port of the standalone half of QcomBaseband platform/coachz coachz_baseband_prepare (coachz-prelink-baseband.patch):
+ABM and BBUpdater look for the bbfw folder at /usr/standalone/firmware/Baseband/<Mav> and at the personalized preboot
+path; the 24A446 rootfs carries neither. The GPU addon writes the folder under /private/var/ngpu/baseband-fw/standalone
+(Apple binaries: local boot images only, never this repository); a read-only bindfs union shows that tree over
+/usr/standalone/firmware, the sealed entries still visible below it. Only with boot-arg fuxi-modem=N (N != 0).
+The preboot half needs /chosen/boot-manifest-hash, which this ADT does not carry yet.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8738,4 +8738,13 @@
+ 		printf("[bluetooth-runtime] library=%d/%d executables=%d/%d\n", bt_lib_stage, bt_lib_status, bt_bin_stage, bt_bin_status);
+ 	}
++	/* fuxi baseband firmware: ABM's "FW base path" log line says which of its paths it takes. */
++	uint32_t bbfw_modem = 0;
++	if (PE_parse_boot_argn("fuxi-modem", &bbfw_modem, sizeof(bbfw_modem)) && bbfw_modem) {
++		static const char bbfw_source[] = "/private/var/ngpu/baseband-fw/standalone", bbfw_point[] = "/usr/standalone/firmware";
++		static volatile int bbfw_stage, bbfw_status = -1;
++		native_gpu_addon_mount(p, scratch, 0x600, bbfw_source, sizeof(bbfw_source), bbfw_point, sizeof(bbfw_point),
++		    bbfw_point, "/usr/standalone/firmware/Baseband/Mav25/Info.plist", &bbfw_stage, &bbfw_status);
++		printf("[baseband-fw] standalone stage %d status %d\n", bbfw_stage, bbfw_status);
++	}
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
