@@ -30,22 +30,18 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: BootModule start, writable DSC copy (round 16)
+      - name: BootModule functions (round 17)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
-          DSC=/tmp/dsc/dyld_shared_cache_arm64e; df -h /tmp | tail -1
-          for S in 0x2bf98986b 0x2bf9903d7 0x2bf9922f6 0x2bf988ed7; do
-            echo "=== xref $S"
-            ipsw dsc xref "$DSC" $S --image libBasebandManager.dylib 2>&1 | grep -v -E '^\s+•' | head -8 | tee /tmp/x.txt
-            for F in $(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v "$S" | head -2); do echo "--- a2f $F"; ipsw dsc a2f "$DSC" $F 2>&1 | grep -v -E '^\s+•' | head -2; done
+          DSC=/tmp/dsc/dyld_shared_cache_arm64e
+          ipsw dsc symaddr "$DSC" --image libBasebandManager.dylib 2>/dev/null > /tmp/sym.txt
+          echo "=== BootModule symbols"; grep -E '10BootModule' /tmp/sym.txt | sed -E 's/__ZN10BootModule//' | cut -c1-150 | head -120
+          echo "=== MobileAssetSupport symbols"; grep -E '18MobileAssetSupport' /tmp/sym.txt | cut -c1-150 | head -40
+          for SYM in __ZN18MobileAssetSupport9lockAssetERKNSt3__112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEES8_jRN7support11mobileasset9AssetDataE __ZN10BootModule16changeState_syncENS_5StateE; do
+            echo "=== disass $SYM"
+            ipsw dsc disass "$DSC" --symbol "$SYM" --image libBasebandManager.dylib --demangle 2>&1 | grep -E '\bbl\b|\bblr\b|\bbr\b|cbz|cbnz|tbz|tbnz|b\.|"' | cut -c1-200 | head -220
           done
-          FN=$(ipsw dsc xref "$DSC" 0x2bf98986b --image libBasebandManager.dylib 2>/dev/null | grep -o -E '0x[0-9a-f]{9,}' | grep -v 0x2bf98986b | head -1)
-          if [ -n "$FN" ]; then
-            START=$(printf '0x%x' $(( FN - 0x300 )))
-            echo "=== disass before 'BootModule Started' ($FN)"
-            ipsw dsc disass "$DSC" --vaddr $START --count 260 --image libBasebandManager.dylib --demangle 2>&1 | grep -E '\bbl\b|\bb\.|cbz|cbnz|tbz|tbnz|"|; ' | head -200
-          fi
           echo done
