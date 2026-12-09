@@ -30,22 +30,22 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: telephony baseband controller selectors (round 5)
+      - name: what the baseband controller waits for (round 6)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
           IMG=libTelephonyBasebandDynamic.dylib
-          ipsw dsc disass "$DSC" --image $IMG --quiet 2>/dev/null > /tmp/tb.dis
-          echo "lines: $(wc -l < /tmp/tb.dis)"; sed -n '1,6p' /tmp/tb.dis
-          echo "=== call sites of CallMethod 0x2c0bdad24 / Generic 0x2c0bd0038"
-          grep -n -i '2c0bdad24\|2c0bd0038' /tmp/tb.dis | head -80
-          for F in 0x2c0bd4e3c 0x2c0bd5de0 0x2c0bd73dc 0x2c0bd74ec 0x2c0bd7788 0x2c0bd78a4 0x2c0bd4cc4 0x2c0bd4b44 0x2c0bda4bc 0x2c0bda670 0x2c0bda880 0x2c0bd8244 0x2c0bd8128 0x2c0bd5a50; do
+          echo "=== cstrings of $IMG (IOKit / service / class / boot words)"
+          ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null | grep -i -E 'apple|baseband|service|match|class|boot|stage|ppm|cpms|acipc|abp|qmi|pci|mav|coachz|IO' | head -150
+          for F in 0x2c0bd5f18 0x2c0bd169c 0x2c0bd1a3c 0x2c0bd1e28 0x2c0bd24d4 0x2c0bd0d30; do
             echo "=== function $F"
-            ipsw dsc disass "$DSC" --vaddr $F --count 90 --quiet 2>/dev/null | head -95
+            ipsw dsc disass "$DSC" --vaddr $F --count 160 --quiet 2>/dev/null | grep -E 'bl|adr|add	x[0-9], x[0-9], #|; "|cbz|cbnz|ret' | head -120
           done
-          echo "=== CallMethod itself"
-          ipsw dsc disass "$DSC" --vaddr 0x2c0bdad24 --count 140 --quiet 2>/dev/null | head -145
+          echo "=== AppleBasebandManager / CommCenter boot module strings"
+          for B in AppleBasebandManager.framework/AppleBasebandManager libABMHelper.dylib ; do
+            echo "--- $B"; ipsw dsc macho "$DSC" "$B" --strings 2>/dev/null | grep -i -E 'boot\.mod|IOService|AppleBaseband|matching|wait|timed out|FwUpdate|eUICC' | head -60
+          done
           hdiutil detach $M1 >/dev/null
           echo done
