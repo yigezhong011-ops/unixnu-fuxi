@@ -30,7 +30,7 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: BootModule functions (round 17)
+      - name: BootModule boot path (round 18)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
@@ -38,10 +38,11 @@ jobs:
           cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
           DSC=/tmp/dsc/dyld_shared_cache_arm64e
           ipsw dsc symaddr "$DSC" --image libBasebandManager.dylib 2>/dev/null > /tmp/sym.txt
-          echo "=== BootModule symbols"; grep -E '10BootModule' /tmp/sym.txt | sed -E 's/__ZN10BootModule//' | cut -c1-150 | head -120
-          echo "=== MobileAssetSupport symbols"; grep -E '18MobileAssetSupport' /tmp/sym.txt | cut -c1-150 | head -40
-          for SYM in __ZN18MobileAssetSupport9lockAssetERKNSt3__112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEES8_jRN7support11mobileasset9AssetDataE __ZN10BootModule16changeState_syncENS_5StateE; do
-            echo "=== disass $SYM"
-            ipsw dsc disass "$DSC" --symbol "$SYM" --image libBasebandManager.dylib --demangle 2>&1 | grep -E '\bbl\b|\bblr\b|\bbr\b|cbz|cbnz|tbz|tbnz|b\.|"' | cut -c1-200 | head -220
+          grep -E '\(regular\).*__ZN10BootModule[0-9]+(start|boot_sync|handleTransportIsReady_sync|changeState_sync|init|bootstrap|getMobileAsset_sync|isMobileAssetSupported|registerEventHandlers_sync)' /tmp/sym.txt | cut -c1-160
+          ipsw dsc disass --help 2>&1 | grep -E -- '--' | head -20
+          for N in handleTransportIsReady_sync boot_sync 5start getMobileAsset_sync isMobileAssetSupported; do
+            A=$(grep -E "\(regular\).*__ZN10BootModule[0-9]*${N}" /tmp/sym.txt | head -1 | grep -o -E '^0x[0-9a-f]+')
+            echo "=== $N @ $A"
+            [ -n "$A" ] && ipsw dsc disass "$DSC" --vaddr $A --count 400 --demangle 2>&1 | grep -E '\bbl\b|\bblr\b|cbz|cbnz|tbz|tbnz|\bb\.[a-z]+|"|ret$' | sed -E 's/^ *//' | cut -c1-190 | head -90
           done
           echo done
