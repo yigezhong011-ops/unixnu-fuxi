@@ -1,4 +1,4 @@
-name: probe-abm-virtual
+﻿name: probe-abm-virtual
 # 只读探查（Claude 2026-12-09）：24A446 的 abm-helper 为什么认为是虚拟设备。
 # 只把字符串位置和反汇编片段打到日志里，不上传任何苹果二进制。
 on:
@@ -30,17 +30,23 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: capabilities::abs::shouldBoot (round 19)
+      - name: Baseband Firmware Path Not Found (round 20)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
           DSC=/tmp/dsc/dyld_shared_cache_arm64e
-          ipsw dsc symaddr "$DSC" --all 2>/dev/null | grep -E '__ZN12capabilities3abs' | grep -v -E 'stub|block' | cut -c1-170 | head -60 > /tmp/cap.txt; cat /tmp/cap.txt
-          for N in 10shouldBootEv 20supportsMobileAssetEv; do
-            A=$(grep -E "__ZN12capabilities3abs${N}" /tmp/cap.txt | grep -o -E '^0x[0-9a-f]+' | head -1)
-            echo "=== $N @ $A"
-            [ -n "$A" ] && ipsw dsc disass "$DSC" --vaddr $A --count 120 --demangle 2>&1 | sed -E 's/^ *//' | cut -c1-190 | head -120
+          for S in "Firmware Path Not Found" "standalone/firmware" "Baseband/Mav" ".bbfw" "BasebandFirmware" "firmwarePath" "FirmwarePath"; do
+            echo "=== str: $S"; ipsw dsc str "$DSC" "$S" 2>&1 | cut -c1-200 | head -25
           done
+          ipsw dsc symaddr "$DSC" --all 2>/dev/null | grep -E '__ZN12capabilities3abs' | grep -i -E 'firm|fw|path|bbfw|chip|mav' | grep -v -E 'stub|block' | cut -c1-170 | head -40
+          ADDR=$(ipsw dsc str "$DSC" "Firmware Path Not Found" 2>/dev/null | grep -o -E '0x[0-9a-f]{9,}' | head -1)
+          echo "=== xref $ADDR"
+          [ -n "$ADDR" ] && ipsw dsc xref "$DSC" $ADDR --image libBasebandManager.dylib 2>&1 | grep -v -E '^\s+•' | head -8 | tee /tmp/x.txt
+          for FN in $(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v "$ADDR" | head -2); do
+            echo "=== disass $FN"
+            ipsw dsc disass "$DSC" --vaddr $FN --count 260 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|tbz|tbnz' | cut -c1-200 | head -160
+          done
+          for S in "Baseband Firmware Path" "firmware path" "Firmware path"; do echo "=== str: $S"; ipsw dsc str "$DSC" "$S" 2>&1 | cut -c1-200 | head -10; done
           echo done
