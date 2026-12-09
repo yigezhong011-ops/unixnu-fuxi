@@ -1,0 +1,60 @@
+name: probe-abm-virtual
+# 只读探查（Claude 2026-12-09）：24A446 的 abm-helper 为什么认为是虚拟设备。
+# 只把字符串位置和反汇编片段打到日志里，不上传任何苹果二进制。
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios27-stage8-unified]
+    paths: ['.github/workflows/probe-abm-virtual.yml']
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: UniXNU-fuxi
+      - uses: actions/checkout@v4
+        with:
+          repository: Mrioosts/UniXNU
+          ref: e6363b89b1dfa90770da61033a337e2fd5e81680
+          path: UniXNU
+          fetch-depth: 1
+      - name: install ipsw tool
+        run: brew install blacktop/tap/ipsw || true
+      - name: decrypt 24A446 DMGs
+        working-directory: UniXNU-fuxi
+        run: |
+          python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
+      - name: locate and disassemble
+        run: |
+          set +e
+          ls -la "$RUNNER_TEMP/fuxi-raw" 2>/dev/null | head -20
+          find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '*.dmg' -size +100M 2>/dev/null | while read -r d; do ls -lh "$d"; done
+          n=0
+          for DMG in $(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '*.dmg' -size +100M 2>/dev/null); do
+            n=$((n+1)); M=/tmp/m$n; mkdir -p $M
+            hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M "$DMG" >/dev/null 2>&1 || continue
+            echo "=== mounted $DMG at $M"
+            AB=$(find $M -path '*ABMHelper.framework/Support/abm-helper' -type f 2>/dev/null | head -n1)
+            if [ -n "$AB" ]; then
+              echo "ABM_HELPER=$AB"; ls -l "$AB"; otool -L "$AB" | head -40
+              echo "--- strings with virtual/Gestalt"
+              LC_ALL=C strings -a "$AB" | grep -aiE 'virtual|IsVirtualDevice|Telephony product|host ABM Helper|kern.hv_vmm' | head -20
+              echo "--- imports"
+              nm -um "$AB" 2>/dev/null | grep -iE 'MG|Gestalt|sysctl|vmm|IORegistry|IOService' | head -40
+              otool -tvV "$AB" > /tmp/abm.dis 2>/dev/null
+              echo "dis lines: $(wc -l < /tmp/abm.dis)"
+              for k in 'Detected virtual' 'IsVirtual' '_MGGetBoolAnswer' '_MGCopyAnswer' 'sysctlbyname' 'Not allowed to host'; do
+                echo "--- refs: $k"; grep -n "$k" /tmp/abm.dis | head -12
+              done
+              L=$(grep -n 'Detected virtual' /tmp/abm.dis | head -n1 | cut -d: -f1)
+              if [ -n "$L" ]; then echo "--- window around Detected virtual (line $L)"; sed -n "$((L-120)),$((L+20))p" /tmp/abm.dis; fi
+            fi
+            for C in $(find $M -type f -name 'dyld_shared_cache_arm64e*' 2>/dev/null | grep -v '\.map$' | grep -v 'symbols'); do
+              c=$(LC_ALL=C grep -acF 'Detected virtual device, so treating it as unknown Telephony product' "$C" 2>/dev/null)
+              [ "$c" != "0" ] && echo "DSC_HIT $C count=$c"
+            done
+            hdiutil detach $M >/dev/null 2>&1
+          done
+          echo done
