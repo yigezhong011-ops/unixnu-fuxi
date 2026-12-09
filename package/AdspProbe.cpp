@@ -84,6 +84,13 @@ void stage(int value) {
         for (;;) IOSleep(3600000);
     }
 }
+// claude 12-09: adsp-stop=60 parks once the AOSS mailbox is open (before load_state), 61 right after load_state is sent (before the
+// answer): stage 6 alone (handshake + message) stalls a no-modem boot at t=55 s, these split it.
+void subStop(unsigned code) {
+    if (gStopAt != code) return;
+    printf("[fuxi-adsp] adsp-stop=%u: parked\n", code);
+    for (;;) IOSleep(3600000);
+}
 void note(const char *prefix, const char *text) {
     size_t at = 0;
     for (; prefix[at] && at < sizeof native_adsp_text - 1; ++at) native_adsp_text[at] = prefix[at];
@@ -646,7 +653,9 @@ bool start() {
         waitUntil(1000, [] {return qcom_qmp_step(&gQmp) == QcomQmpOpen || gQmp.state < 0;});
     native_adsp_stats[5] = (native_adsp_stats[5] & ~0xff) | (gQmp.state & 0xff);
     if (gQmp.state != QcomQmpOpen) {fail(StLoadState, gQmp.state); release(dtb); release(adsp); return false;}
+    subStop(60);
     qcom_qmp_send(&gQmp, "{class: image, res: load_state, name: adsp, val: on}");
+    subStop(61);
     if (!waitUntil(1000, [] {return qcom_qmp_step(&gQmp) == QcomQmpOpen;})) {
         qcom_qmp_abandon(&gQmp);
         fail(StLoadState, -60); release(dtb); release(adsp); return false;
