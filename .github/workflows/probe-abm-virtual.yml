@@ -21,7 +21,11 @@ jobs:
           path: UniXNU
           fetch-depth: 1
       - name: install ipsw tool
-        run: brew install blacktop/tap/ipsw || true
+        run: |
+          brew tap blacktop/tap
+          brew trust blacktop/tap || true
+          brew install blacktop/tap/ipsw
+          command -v ipsw
       - name: decrypt 24A446 DMGs
         working-directory: UniXNU-fuxi
         run: |
