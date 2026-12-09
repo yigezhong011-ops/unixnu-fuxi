@@ -451,6 +451,8 @@ static bool drain(Session &s) {
 // second (250 ms of contact, 8 ms steps, alternating direction), through the same publish() the FTM5 events take.
 // Real touches are not read while it runs. [fuxi-tsim] lines say when it starts and ends and how many swipes it made.
 static unsigned gSimStartS;
+static bool gSimApps;           // fuxi-tsim >= 1000: app open/close mode, starting at (value - 1000) s
+extern "C" volatile uint32_t native_legacy_direct[14];   // LegacyDisplayProbe: [0] is the display flip count
 static uint64_t gSimBaseAbs;   // the touch loop's start: the arch counter keeps running from power-on (fastboot time included)
 static bool simTick(Session &s) {
     if (!gSimStartS) return false;
@@ -462,7 +464,8 @@ static bool simTick(Session &s) {
     static unsigned state, swipes;   // state 0 before, 1 running, 2 done
     static bool down;
     if (state == 2) return false;
-    if (state == 0) {state = 1; printf("[fuxi-tsim] start at %u s: 2 unlock swipes, then page swipes for 90 s\n", gSimStartS);}
+    if (state == 0) {state = 1; printf("[fuxi-tsim] start at %u s: 2 unlock swipes, then %s for 90 s\n", gSimStartS,
+                                       gSimApps ? "dock app open/close" : "page swipes");}
     fts_point pt = {};
     bool touch = false;
     if (ms >= 90000) {
@@ -474,6 +477,31 @@ static bool simTick(Session &s) {
     if (ms < 2000) {   // unlock: bottom edge up to mid screen in 250 ms, at 0 and at 1 s
         const unsigned t = ms % 1000;
         if (t < 250) {touch = true; pt.x = 5400; pt.y = 23800 - (int)(t * 11000 / 250);}
+    } else if (gSimApps) {
+        // claude 12-09, app mode (fuxi-tsim=1000+<s>): tap a dock icon (slots 2 and 3 in turn, 80 ms), at 1400 ms swipe up from the
+        // bottom edge to close it (250 ms), then wait a gap before the next tap: 350 ms and 1500 ms in turn, so a quick
+        // close-then-open can be compared with a relaxed one. For every tap: the first and the last display flip before the swipe
+        // (ms after the tap) and how many flips there were; "last" is when the opening animation settled.
+        static uint64_t cycleStart = 2000;
+        static unsigned k, gap = 350, flips0, flipsSeen, firstMs, lastMs, last;
+        static bool reported = true;
+        const unsigned cycleLen = 1650 + gap;
+        if (ms >= cycleStart + cycleLen) {cycleStart += cycleLen; ++k; gap = (k & 1) ? 1500 : 350;}
+        const unsigned t = (unsigned)(ms - cycleStart);
+        const unsigned flips = native_legacy_direct[0];
+        if (t < 80) {
+            touch = true; pt.x = (k & 1) ? 6650 : 4150; pt.y = 22100;
+            if (reported) {reported = false; flips0 = last = flips; flipsSeen = firstMs = lastMs = 0;}
+        } else if (t < 1400) {
+            if (flips != last) {last = flips; ++flipsSeen; if (!firstMs) firstMs = t; lastMs = t;}
+        } else {
+            if (!reported) {
+                reported = true;
+                printf("[fuxi-tsim] app %u slot %u gap-before %u ms: first flip %u ms, settled %u ms, %u flip steps (%u frames)\n", k,
+                       (k & 1) ? 3u : 2u, k ? ((k & 1) ? 350u : 1500u) : 0u, firstMs, lastMs, flipsSeen, flips - flips0);
+            }
+            if (t < 1650) {touch = true; pt.x = 5400; pt.y = 23800 - (int)((t - 1400) * 9000 / 250);}
+        }
     } else {
         const uint64_t k = (ms - 2000) / 1000, t = (ms - 2000) % 1000;
         if (t < 250) {
@@ -550,6 +578,7 @@ static void touchThread(void *, wait_result_t) {
         uint32_t seen = gTouchIrqEvents;
         unsigned tick = 0;
         PE_parse_boot_argn("fuxi-tsim", &gSimStartS, sizeof gSimStartS);
+        if (gSimStartS >= 1000) {gSimApps = true; gSimStartS -= 1000;}
         gSimBaseAbs = mach_absolute_time();
         for (;;) {
             native_touch_loop_step = 1;
