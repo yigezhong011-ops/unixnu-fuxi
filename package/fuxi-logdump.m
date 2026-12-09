@@ -226,7 +226,10 @@ int main(void)
             const bool bb = strstr(text, "Baseband state") || strstr(text, "Faking bootup") || strstr(text, "Fake Boot") ||
                             strstr(text, "Bootup request") || strstr(text, "BootModule") || strstr(text, "Bootstrap") ||
                             strstr(text, "start stage") || strstr(text, "assetSetId") || strstr(text, "MobileAsset PT") ||
-                            strstr(text, "shouldBoot") || strstr(text, "ResetDetect") || strstr(text, "don't send");
+                            strstr(text, "shouldBoot") || strstr(text, "ResetDetect") || strstr(text, "don't send") ||
+                   /* 12-10: BootControllerLegacy::prepare prints the path it looked in */
+                   strstr(text, "firmware in") || strstr(text, "FW base path") || strstr(text, "Booting modem") || strstr(text, "BBUpdater") ||
+                   strstr(text, "Firmware Path") || strstr(text, "personalized");
             if (noise) {free(text); return true;}
             if (bb || (netfp && windowLines < 35) || windowLines < 20 || (important && windowLines < 45)) {
                 ++windowLines;
