@@ -30,22 +30,19 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: CommCenter firmware-update-data wait (round 13c)
+      - name: IOKit names ABM matches (round 14)
         run: |
           set +e
-          brew install radare2 >/dev/null 2>&1; r2 -v | head -1
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
-          CC=$(find $M1 -xdev -name CommCenter -type f 2>/dev/null | head -1)
-          if [ -z "$CC" ]; then hdiutil detach $M1 >/dev/null; for D in UniXNU/out/ipsw/24A446/*.dmg; do hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 "$D" >/dev/null 2>&1 || continue; CC=$(find $M1 -xdev -name CommCenter -type f 2>/dev/null | head -1); echo "$D -> $CC"; [ -n "$CC" ] && break; hdiutil detach $M1 >/dev/null; done; fi
-          echo "cc=$CC"; cp "$CC" /tmp/cc; hdiutil detach $M1 >/dev/null
-          echo "=== nearby strings"
-          r2 -q -c "ps 600 @ 0x101f0e400~+" /tmp/cc 2>/dev/null | tr '\0' '\n' | head -40
-          r2 -q -c "izz~+firmware update,FwUpdate,boot.mod,MAVBaseband,assetSetId" /tmp/cc 2>/dev/null | head -40
-          echo "=== refs (emulated)"
-          r2 -q -e anal.timeout=1500 -e search.in=io.maps.x -c "/re 0x101f0e55b" /tmp/cc 2>&1 | grep -v INFO | head -10 > /tmp/r.txt; cat /tmp/r.txt
-          for A in $(grep -o -E '0x1[0-9a-f]{8}' /tmp/r.txt | head -2); do
-            echo "=== function of $A"
-            r2 -q -e anal.timeout=900 -c "af @ $A; s \`afo @ $A\`; afi~name,size,offset; pdf @ $A~bl ,str.,cbz,cbnz,b.,mov w,ldr x,adrp" /tmp/cc 2>&1 | head -200
+          DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+          for IMG in libBasebandManager.dylib libBasebandManagerDAL.dylib libBasebandManagerICE.dylib libBasebandPCI.dylib libTelephonyIOKitDynamic.dylib libTelephonyBasebandDynamic.dylib; do
+            ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null > /tmp/s.txt || continue
+            [ -s /tmp/s.txt ] || continue
+            echo "=== $IMG"
+            grep -o -E '"[^"]*(AppleBaseband|IOService|IOProvider|baseband-|Baseband[A-Z][A-Za-z]*Control|PCIControl|PCIInterface|Mav[0-9][0-9])[^"]*"' /tmp/s.txt | sort -u | head -60
           done
+          ipsw dsc search "$DSC" --sym 'AppleBasebandPCI' 2>/dev/null | head -5
+          ipsw dsc image "$DSC" 2>/dev/null | grep -i -E 'baseband|telephonyio|bbu' | head -30
+          hdiutil detach $M1 >/dev/null
           echo done
