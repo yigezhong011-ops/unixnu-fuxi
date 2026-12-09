@@ -30,35 +30,33 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: locate and disassemble
+      - name: locate and disassemble (round 2)
         run: |
           set +e
-          ls -la "$RUNNER_TEMP/fuxi-raw" 2>/dev/null | head -20
-          find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '*.dmg' -size +100M 2>/dev/null | while read -r d; do ls -lh "$d"; done
-          n=0
-          for DMG in $(find UniXNU/out UniXNU-fuxi "$RUNNER_TEMP" -name '*.dmg' -size +100M 2>/dev/null); do
-            n=$((n+1)); M=/tmp/m$n; mkdir -p $M
-            hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M "$DMG" >/dev/null 2>&1 || continue
-            echo "=== mounted $DMG at $M"
-            AB=$(find $M -path '*ABMHelper.framework/Support/abm-helper' -type f 2>/dev/null | head -n1)
-            if [ -n "$AB" ]; then
-              echo "ABM_HELPER=$AB"; ls -l "$AB"; otool -L "$AB" | head -40
-              echo "--- strings with virtual/Gestalt"
-              LC_ALL=C strings -a "$AB" | grep -aiE 'virtual|IsVirtualDevice|Telephony product|host ABM Helper|kern.hv_vmm' | head -20
-              echo "--- imports"
-              nm -um "$AB" 2>/dev/null | grep -iE 'MG|Gestalt|sysctl|vmm|IORegistry|IOService' | head -40
-              otool -tvV "$AB" > /tmp/abm.dis 2>/dev/null
-              echo "dis lines: $(wc -l < /tmp/abm.dis)"
-              for k in 'Detected virtual' 'IsVirtual' '_MGGetBoolAnswer' '_MGCopyAnswer' 'sysctlbyname' 'Not allowed to host'; do
-                echo "--- refs: $k"; grep -n "$k" /tmp/abm.dis | head -12
-              done
-              L=$(grep -n 'Detected virtual' /tmp/abm.dis | head -n1 | cut -d: -f1)
-              if [ -n "$L" ]; then echo "--- window around Detected virtual (line $L)"; sed -n "$((L-120)),$((L+20))p" /tmp/abm.dis; fi
+          ipsw version 2>/dev/null | head -2
+          M1=/tmp/m1; M2=/tmp/m2; mkdir -p $M1 $M2
+          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
+          hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M2 UniXNU/out/ipsw/24A446/043-70219-666.dmg >/dev/null
+          AB=$M2/System/Library/PrivateFrameworks/ABMHelper.framework/Support/abm-helper
+          otool -tvV "$AB" > /tmp/abm.dis
+          echo "=== abm-helper text (lines 150-300)"; sed -n '150,300p' /tmp/abm.dis
+          echo "=== abm-helper imports"; nm -um "$AB" | head -80
+          DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+          echo "=== dsc str"
+          ipsw dsc str "$DSC" "Detected virtual device, so treating it as unknown Telephony product" 2>&1 | head -10
+          ipsw dsc str "$DSC" "Not allowed to host ABM Helper" 2>&1 | head -5
+          ADDR=$(ipsw dsc str "$DSC" "Detected virtual device, so treating it as unknown Telephony product" 2>/dev/null | grep -oE '0x[0-9a-f]{9,}' | head -n1)
+          echo "STR_ADDR=$ADDR"
+          if [ -n "$ADDR" ]; then
+            echo "=== xref"; ipsw dsc xref "$DSC" "$ADDR" --all 2>&1 | head -20
+            X=$(ipsw dsc xref "$DSC" "$ADDR" --all 2>/dev/null | grep -oE '0x[0-9a-f]{9,}' | grep -v "$ADDR" | head -n1)
+            echo "XREF=$X"
+            if [ -n "$X" ]; then
+              echo "=== symbol at xref"; ipsw dsc a2s "$DSC" "$X" 2>&1 | head -5
+              echo "=== offset of xref"; ipsw dsc a2o "$DSC" "$X" 2>&1 | head -5
+              START=$(printf '0x%x' $(( X - 0x200 )))
+              echo "=== disass from $START"; ipsw dsc disass "$DSC" --vaddr "$START" --count 200 --quiet 2>&1 | head -220
             fi
-            for C in $(find $M -type f -name 'dyld_shared_cache_arm64e*' 2>/dev/null | grep -v '\.map$' | grep -v 'symbols'); do
-              c=$(LC_ALL=C grep -acF 'Detected virtual device, so treating it as unknown Telephony product' "$C" 2>/dev/null)
-              [ "$c" != "0" ] && echo "DSC_HIT $C count=$c"
-            done
-            hdiutil detach $M >/dev/null 2>&1
-          done
+          fi
+          hdiutil detach $M1 >/dev/null; hdiutil detach $M2 >/dev/null
           echo done
