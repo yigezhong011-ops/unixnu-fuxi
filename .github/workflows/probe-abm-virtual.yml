@@ -30,23 +30,31 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: Baseband Firmware Path Not Found (round 20)
+      - name: firmware path selection (round 21)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
           DSC=/tmp/dsc/dyld_shared_cache_arm64e
-          for S in "Firmware Path Not Found" "standalone/firmware" "Baseband/Mav" ".bbfw" "BasebandFirmware" "firmwarePath" "FirmwarePath"; do
-            echo "=== str: $S"; ipsw dsc str "$DSC" "$S" 2>&1 | cut -c1-200 | head -25
+          ipsw dsc symaddr "$DSC" --image libTelephonyCapabilities.dylib 2>/dev/null | grep -E '__ZN12capabilities5radio' | grep -i -E 'firm|path|mav|ibis|vendor|product|chip|baseband' | grep -v -E 'stub|block' | cut -c1-160 | head -40 | tee /tmp/rad.txt
+          for N in 24personalizedFirmwarePathEv; do
+            A=$(grep -E "$N" /tmp/rad.txt | grep -o -E '^0x[0-9a-f]+' | head -1)
+            echo "=== disass $N @ $A"; [ -n "$A" ] && ipsw dsc disass "$DSC" --vaddr $A --count 140 --demangle 2>&1 | sed -E 's/^ *//' | cut -c1-200 | head -140
           done
-          ipsw dsc symaddr "$DSC" --all 2>/dev/null | grep -E '__ZN12capabilities3abs' | grep -i -E 'firm|fw|path|bbfw|chip|mav' | grep -v -E 'stub|block' | cut -c1-170 | head -40
-          ADDR=$(ipsw dsc str "$DSC" "Firmware Path Not Found" 2>/dev/null | grep -o -E '0x[0-9a-f]{9,}' | head -1)
-          echo "=== xref $ADDR"
-          [ -n "$ADDR" ] && ipsw dsc xref "$DSC" $ADDR --image libBasebandManager.dylib 2>&1 | grep -v -E '^\s+•' | head -8 | tee /tmp/x.txt
-          for FN in $(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v "$ADDR" | head -2); do
-            echo "=== disass $FN"
-            ipsw dsc disass "$DSC" --vaddr $FN --count 260 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|tbz|tbnz' | cut -c1-200 | head -160
+          for S in 0x1cd3d769c 0x1cd3d7611; do
+            echo "=== xref $S"; ipsw dsc xref "$DSC" $S --image libTelephonyCapabilities.dylib 2>&1 | grep -v -E '^\s+•' | head -6 | tee /tmp/x.txt
+            FN=$(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v $S | head -1)
+            [ -n "$FN" ] && ipsw dsc disass "$DSC" --vaddr $FN --count 120 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|b\.|cmp' | cut -c1-200 | head -90
           done
-          for S in "Baseband Firmware Path" "firmware path" "Firmware path"; do echo "=== str: $S"; ipsw dsc str "$DSC" "$S" 2>&1 | cut -c1-200 | head -10; done
+          echo "=== Baseband/ strings in libTelephonyCapabilities"
+          ipsw dsc str "$DSC" "standalone/firmware/Baseband" 2>&1 | cut -c1-200 | head -20
+          echo "=== xref Not Found in libBasebandManager"
+          ipsw dsc xref "$DSC" 0x2bf988249 --image libBasebandManager.dylib 2>&1 | grep -v -E '^\s+•' | head -6 | tee /tmp/y.txt
+          FN=$(grep -o -E '0x[0-9a-f]{9,}' /tmp/y.txt | grep -v 0x2bf988249 | head -1)
+          [ -n "$FN" ] && ipsw dsc disass "$DSC" --vaddr $FN --count 200 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|tbz|tbnz' | cut -c1-200 | head -120
+          echo "=== Firmware path is not a directory (DAL)"
+          ipsw dsc xref "$DSC" 0x2bfbf806c --image libBasebandManagerDAL.dylib 2>&1 | grep -v -E '^\s+•' | head -6 | tee /tmp/z.txt
+          FN=$(grep -o -E '0x[0-9a-f]{9,}' /tmp/z.txt | grep -v 0x2bfbf806c | head -1)
+          [ -n "$FN" ] && ipsw dsc disass "$DSC" --vaddr $FN --count 200 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|tbz|tbnz' | cut -c1-200 | head -120
           echo done
