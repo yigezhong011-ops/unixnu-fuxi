@@ -30,18 +30,22 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: PT asset switches (round 15)
+      - name: BootModule start, writable DSC copy (round 16)
         run: |
           set +e
-          M1=/tmp/m1; mkdir -p $M1
+          M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
-          DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          ipsw dsc macho "$DSC" libBasebandManager.dylib --strings 2>/dev/null > /tmp/s.txt
-          echo "=== PT / MobileAsset / lock keys"
-          grep -o -E '"[^"]{0,120}"' /tmp/s.txt | grep -E 'MobileAsset|MAV|PT\b|PT |\.PT|assetSet|Asset|asset' | sort -u | head -120
-          echo "=== Disable/Enable/Override/Skip keys"
-          grep -o -E '"[A-Za-z][A-Za-z0-9_.]{3,60}"' /tmp/s.txt | grep -E 'Disable|Enable|Override|Skip|Bypass|Force|Ignore|Allow' | sort -u | head -120
-          echo "=== start-stage timeouts"
-          grep -o -E '"[^"]{0,120}"' /tmp/s.txt | grep -i -E 'timeout|start stage|stage' | sort -u | head -60
-          hdiutil detach $M1 >/dev/null
+          cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
+          DSC=/tmp/dsc/dyld_shared_cache_arm64e; df -h /tmp | tail -1
+          for S in 0x2bf98986b 0x2bf9903d7 0x2bf9922f6 0x2bf988ed7; do
+            echo "=== xref $S"
+            ipsw dsc xref "$DSC" $S --image libBasebandManager.dylib 2>&1 | grep -v -E '^\s+•' | head -8 | tee /tmp/x.txt
+            for F in $(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v "$S" | head -2); do echo "--- a2f $F"; ipsw dsc a2f "$DSC" $F 2>&1 | grep -v -E '^\s+•' | head -2; done
+          done
+          FN=$(ipsw dsc xref "$DSC" 0x2bf98986b --image libBasebandManager.dylib 2>/dev/null | grep -o -E '0x[0-9a-f]{9,}' | grep -v 0x2bf98986b | head -1)
+          if [ -n "$FN" ]; then
+            START=$(printf '0x%x' $(( FN - 0x300 )))
+            echo "=== disass before 'BootModule Started' ($FN)"
+            ipsw dsc disass "$DSC" --vaddr $START --count 260 --image libBasebandManager.dylib --demangle 2>&1 | grep -E '\bbl\b|\bb\.|cbz|cbnz|tbz|tbnz|"|; ' | head -200
+          fi
           echo done
