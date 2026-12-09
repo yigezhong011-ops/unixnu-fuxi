@@ -30,16 +30,26 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: libBasebandManager start stages (round 8)
+      - name: baseband firmware asset lookup (round 9)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          for IMG in libBasebandManager.dylib libBasebandManagerDAL.dylib libBasebandManagerICE.dylib; do
+          ipsw dsc info "$DSC" --dylibs 2>/dev/null | grep -i -E 'baseband|telephony|BBU|bbupdate|AppleBasebandServices|MobileAsset' | head -60
+          PAT='firmware update data|MAVBasebandAssets|BasebandAssets|assetSetId|LOCK_ATOMIC|autoasset|FW base path|[Ff]irmware [Pp]ath|standalone/firmware|Baseband/Mav|bbfw|\.bbfw|fwUpdate|FirmwareUpdate|firmwareUpdate|getFirmware|AssetManager|BasebandFirmware|boot\.mod'
+          for IMG in libBasebandManager.dylib libBasebandManagerDAL.dylib libBasebandManagerICE.dylib libBasebandUpdater.dylib CoreTelephony libTelephonyUtilDynamic.dylib AppleBasebandServices; do
             ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null > /tmp/s.txt
             echo "=== $IMG strings: $(wc -l < /tmp/s.txt)"
-            grep -E '\.mod"|start stage|[Tt]imed? ?out|[Ww]aiting for|not ready|NotReady|IOService|AppleBaseband|bootstage|PCIControl|ConvergedIPC|Mav[0-9]|firmware|Firmware|preboot|personaliz|FwUpdate|eUICC|ACIPC|ABP|BootController|BootModule|boot stage|stage:' /tmp/s.txt | head -220
+            grep -E "$PAT" /tmp/s.txt | head -80
           done
+          for B in System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter usr/libexec/abm-helper usr/local/bin/BasebandUpdater usr/libexec/BasebandUpdater; do
+            [ -f "$M1/$B" ] || continue
+            strings -a "$M1/$B" > /tmp/s.txt
+            echo "=== $B strings: $(wc -l < /tmp/s.txt)"
+            grep -E "$PAT" /tmp/s.txt | head -60
+          done
+          ls $M1/usr/standalone/firmware 2>/dev/null | head; ls -R $M1/usr/standalone/firmware/Baseband 2>/dev/null | head -20
+          ls $M1/System/Library/PreinstalledAssets* 2>/dev/null | head; find $M1 -maxdepth 6 -iname '*MAVBaseband*' 2>/dev/null | head
           hdiutil detach $M1 >/dev/null
           echo done
