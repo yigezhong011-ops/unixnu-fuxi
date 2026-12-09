@@ -221,8 +221,14 @@ int main(void)
                                strstr(text, "JSCodeExecution") || strstr(text, "PresenterError") || strstr(text, "LoginAndUpdateAccount") ||
                                strstr(text, "Absinthe") || strstr(text, "AppleAccount");
             const bool noise = strstr(text, "PERF: [") || strstr(text, "MediaSafetyNet");
+            // claude 12-09: the baseband manager's boot path (BootModule boot_sync / handleTransportIsReady, bootstrap stages) first, so a
+            // burst at CommCenter start no longer pushes those lines off the console.
+            const bool bb = strstr(text, "Baseband state") || strstr(text, "Faking bootup") || strstr(text, "Fake Boot") ||
+                            strstr(text, "Bootup request") || strstr(text, "BootModule") || strstr(text, "Bootstrap") ||
+                            strstr(text, "start stage") || strstr(text, "assetSetId") || strstr(text, "MobileAsset PT") ||
+                            strstr(text, "shouldBoot") || strstr(text, "ResetDetect") || strstr(text, "don't send");
             if (noise) {free(text); return true;}
-            if ((netfp && windowLines < 35) || windowLines < 20 || (important && windowLines < 45)) {
+            if (bb || (netfp && windowLines < 35) || windowLines < 20 || (important && windowLines < 45)) {
                 ++windowLines;
                 printf("FXLOG %9.3f %s[%d] %.600s\n", at, name, entry->pid, text);
             } else ++dropped;
