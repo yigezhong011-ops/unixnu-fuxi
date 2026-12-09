@@ -30,19 +30,17 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: BootModule boot path (round 18)
+      - name: capabilities::abs::shouldBoot (round 19)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
           DSC=/tmp/dsc/dyld_shared_cache_arm64e
-          ipsw dsc symaddr "$DSC" --image libBasebandManager.dylib 2>/dev/null > /tmp/sym.txt
-          grep -E '\(regular\).*__ZN10BootModule[0-9]+(start|boot_sync|handleTransportIsReady_sync|changeState_sync|init|bootstrap|getMobileAsset_sync|isMobileAssetSupported|registerEventHandlers_sync)' /tmp/sym.txt | cut -c1-160
-          ipsw dsc disass --help 2>&1 | grep -E -- '--' | head -20
-          for N in handleTransportIsReady_sync boot_sync 5start getMobileAsset_sync isMobileAssetSupported; do
-            A=$(grep -E "\(regular\).*__ZN10BootModule[0-9]*${N}" /tmp/sym.txt | head -1 | grep -o -E '^0x[0-9a-f]+')
+          ipsw dsc symaddr "$DSC" --all 2>/dev/null | grep -E '__ZN12capabilities3abs' | grep -v -E 'stub|block' | cut -c1-170 | head -60 > /tmp/cap.txt; cat /tmp/cap.txt
+          for N in 10shouldBootEv 20supportsMobileAssetEv; do
+            A=$(grep -E "__ZN12capabilities3abs${N}" /tmp/cap.txt | grep -o -E '^0x[0-9a-f]+' | head -1)
             echo "=== $N @ $A"
-            [ -n "$A" ] && ipsw dsc disass "$DSC" --vaddr $A --count 400 --demangle 2>&1 | grep -E '\bbl\b|\bblr\b|cbz|cbnz|tbz|tbnz|\bb\.[a-z]+|"|ret$' | sed -E 's/^ *//' | cut -c1-190 | head -90
+            [ -n "$A" ] && ipsw dsc disass "$DSC" --vaddr $A --count 120 --demangle 2>&1 | sed -E 's/^ *//' | cut -c1-190 | head -120
           done
           echo done
