@@ -87,6 +87,8 @@ jobs:
             done
           else
             BREW_PREFIX="$(brew --prefix)"
+            # Intel images ship an older Homebrew that rejects the tap's cask syntax; update it first (12-10)
+            if [ "$(uname -m)" = x86_64 ]; then brew update; fi
             brew tap blacktop/tap
             brew trust blacktop/tap || true
             brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup openssl@3 blacktop/tap/ipsw
