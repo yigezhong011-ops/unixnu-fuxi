@@ -446,15 +446,16 @@ static bool drain(Session &s) {
     return true;
 }
 
-// fuxi-tsim=<s>: scripted touch for unattended smoothness runs (no finger on the panel). From <s> seconds after boot for 90 s
+// fuxi-tsim=<s>: scripted touch for unattended smoothness runs (no finger on the panel). From <s> seconds after the touch loop starts, for 90 s
 // it publishes, in controller units, two unlock swipes up from the bottom edge, then a horizontal home-screen page swipe every
 // second (250 ms of contact, 8 ms steps, alternating direction), through the same publish() the FTM5 events take.
 // Real touches are not read while it runs. [fuxi-tsim] lines say when it starts and ends and how many swipes it made.
 static unsigned gSimStartS;
+static uint64_t gSimBaseAbs;   // the touch loop's start: the arch counter keeps running from power-on (fastboot time included)
 static bool simTick(Session &s) {
     if (!gSimStartS) return false;
     uint64_t nowNs = 0;
-    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+    absolutetime_to_nanoseconds(mach_absolute_time() - gSimBaseAbs, &nowNs);
     const uint64_t startNs = (uint64_t)gSimStartS * 1000000000ull;
     if (nowNs < startNs) return false;
     const uint64_t ms = (nowNs - startNs) / 1000000ull;
@@ -549,6 +550,7 @@ static void touchThread(void *, wait_result_t) {
         uint32_t seen = gTouchIrqEvents;
         unsigned tick = 0;
         PE_parse_boot_argn("fuxi-tsim", &gSimStartS, sizeof gSimStartS);
+        gSimBaseAbs = mach_absolute_time();
         for (;;) {
             native_touch_loop_step = 1;
             if (simTick(*s)) {IOSleep(8); continue;}
