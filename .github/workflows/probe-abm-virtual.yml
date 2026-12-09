@@ -30,7 +30,7 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: BootModule start condition (round 12)
+      - name: BootModule start condition (round 12b)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1
@@ -40,12 +40,12 @@ jobs:
           grep -n -E 'BootModule|PT Reset|MobileAsset PT|assetSet|Locked|PT |\.PT|Firmware Path|bbfw|fw path|FW path|ACK|waiting|Waiting' /tmp/s.txt | head -80
           for S in 0x2bf988ed7 0x2bf98986b 0x2bf988cf6; do
             echo "=== xref $S"
-            timeout 600 ipsw dsc xref "$DSC" $S --image libBasebandManager.dylib 2>&1 | head -12 > /tmp/x.txt; cat /tmp/x.txt
+            ipsw dsc xref "$DSC" $S --image libBasebandManager.dylib 2>&1 | head -12 > /tmp/x.txt; cat /tmp/x.txt
             for F in $(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | head -3); do
               echo "--- a2f $F"; ipsw dsc a2f "$DSC" $F 2>&1 | head -3
             done
           done
-          FN=$(timeout 600 ipsw dsc xref "$DSC" 0x2bf988ed7 --image libBasebandManager.dylib 2>/dev/null | grep -o -E '0x[0-9a-f]{9,}' | head -1)
+          FN=$(ipsw dsc xref "$DSC" 0x2bf988ed7 --image libBasebandManager.dylib 2>/dev/null | grep -o -E '0x[0-9a-f]{9,}' | head -1)
           if [ -n "$FN" ]; then
             START=$(printf '0x%x' $(( FN - 0x200 )))
             echo "=== disass around $FN"
