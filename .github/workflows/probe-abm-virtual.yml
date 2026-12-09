@@ -30,19 +30,18 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: IOKit names ABM matches (round 14)
+      - name: PT asset switches (round 15)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           DSC=$M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
-          for IMG in libBasebandManager.dylib libBasebandManagerDAL.dylib libBasebandManagerICE.dylib libBasebandPCI.dylib libTelephonyIOKitDynamic.dylib libTelephonyBasebandDynamic.dylib; do
-            ipsw dsc macho "$DSC" $IMG --strings 2>/dev/null > /tmp/s.txt || continue
-            [ -s /tmp/s.txt ] || continue
-            echo "=== $IMG"
-            grep -o -E '"[^"]*(AppleBaseband|IOService|IOProvider|baseband-|Baseband[A-Z][A-Za-z]*Control|PCIControl|PCIInterface|Mav[0-9][0-9])[^"]*"' /tmp/s.txt | sort -u | head -60
-          done
-          ipsw dsc search "$DSC" --sym 'AppleBasebandPCI' 2>/dev/null | head -5
-          ipsw dsc image "$DSC" 2>/dev/null | grep -i -E 'baseband|telephonyio|bbu' | head -30
+          ipsw dsc macho "$DSC" libBasebandManager.dylib --strings 2>/dev/null > /tmp/s.txt
+          echo "=== PT / MobileAsset / lock keys"
+          grep -o -E '"[^"]{0,120}"' /tmp/s.txt | grep -E 'MobileAsset|MAV|PT\b|PT |\.PT|assetSet|Asset|asset' | sort -u | head -120
+          echo "=== Disable/Enable/Override/Skip keys"
+          grep -o -E '"[A-Za-z][A-Za-z0-9_.]{3,60}"' /tmp/s.txt | grep -E 'Disable|Enable|Override|Skip|Bypass|Force|Ignore|Allow' | sort -u | head -120
+          echo "=== start-stage timeouts"
+          grep -o -E '"[^"]{0,120}"' /tmp/s.txt | grep -i -E 'timeout|start stage|stage' | sort -u | head -60
           hdiutil detach $M1 >/dev/null
           echo done
