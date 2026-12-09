@@ -105,6 +105,8 @@ volatile uint32_t native_cpufreq_count;
 // fuxi: every one of these is linked into the fuxi kernel, so they are strong references (no &sym checks below).
 extern volatile uint32_t native_adreno_method_stats[20][4];
 extern volatile uint32_t native_hid_input_events[8];
+// fuxi: FuxiTouchProbe.cpp's publish() adds 2 per touch frame; NativeHidInput's event [6] never moves on iOS 27 (FTS path).
+extern volatile uint32_t native_touch_seq __attribute__((weak_import));
 extern volatile int32_t native_keyboard_hid_stats[6];
 extern volatile uint32_t native_thermal_info[9];
 extern volatile uint32_t native_thermal_over[3];
@@ -771,7 +773,7 @@ void governorThread(void *, wait_result_t) {
     // events ([4], [5]; strictly excluding [3] which is NativeHidInput's 1 s periodic idle tick) and keyboard/touchpad
     // pointer/mouse/scroll HID input reports (native_keyboard_hid_stats[1] from KeyboardCover.cpp).
     auto hidActivity = [&]() -> uint32_t {
-        uint32_t count = native_hid_input_events[6];
+        uint32_t count = native_hid_input_events[6] + (&native_touch_seq ? native_touch_seq : 0);
         if (gHidBoost) {
             count += native_hid_input_events[4] + native_hid_input_events[5];
             count += static_cast<uint32_t>(native_keyboard_hid_stats[1]);
