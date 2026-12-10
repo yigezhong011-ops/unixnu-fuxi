@@ -167,7 +167,9 @@ static void fuxi_hwdt_start(void) {
     if (PE_parse_boot_argn("fuxi-auto-fb", &auto_fb, sizeof(auto_fb)) && auto_fb >= 30) fuxi_hwdt_test = auto_fb + 15;
   }
   if (!PE_parse_boot_argn("fuxi-hwdt-bark", &fuxi_hwdt_bark, sizeof(fuxi_hwdt_bark))) fuxi_hwdt_bark = 1;
-  (void)PE_parse_boot_argn("fuxi-hwdt-boot", &fuxi_hwdt_boot, sizeof(fuxi_hwdt_boot));
+  // claude 12-10: default 90 s now that the hwdt starts in bsd_init (fuxi_panic_fb_install): a panic or hang before launchd
+  // (sheng_boot_watchdog_policy sets fuxi_hwdt_launchd) stops the pings, so Gunyah bites into fastboot. fuxi-hwdt-boot=0 = off.
+  if (!PE_parse_boot_argn("fuxi-hwdt-boot", &fuxi_hwdt_boot, sizeof(fuxi_hwdt_boot))) fuxi_hwdt_boot = 90;
   // ios27 12-08: on by default (15 s, bark 1): the t=55 s hang keeps CPU0's timer ISR feeding Gunyah while every thread stalls,
   // so only the stall watch can panic and let Gunyah bite into fastboot. fuxi-hwdt-stall=0 / fuxi-hwdt-bark=0 turn them off.
   if (!PE_parse_boot_argn("fuxi-hwdt-stall", &fuxi_hwdt_stall, sizeof(fuxi_hwdt_stall))) fuxi_hwdt_stall = 15;
@@ -261,19 +263,19 @@ static struct br_arbiter fuxi_panic_arb;
 static volatile uint32_t *fuxi_panic_obs, *fuxi_panic_chn;
 static void fuxi_panic_fb_hook(const char *str) {
   if (!__atomic_exchange_n(&fuxi_panic_fb_fired, 1, __ATOMIC_ACQ_REL)) {
+    // claude 12-10 v2: arm Gunyah first, so a stall in the SPMI write below still ends in a bite.
+    const uint64_t ms = (uint64_t)fuxi_panic_fb_secs * 1000;
+    int32_t r = fuxi_gh_call(FuxiGhSetTime, ms, ms);   // bark = bite: no bark interrupt inside the panic
+    if (!r) r = fuxi_gh_call(FuxiGhControl, FuxiGhEnable, 0);
+    if (!r) (void)fuxi_gh_call(FuxiGhPing, 0, 0);
+    fuxi_panic_fb_state[1] = 1; fuxi_panic_fb_state[2] = r;
     int sdam = -1;
     if (fuxi_panic_obs && fuxi_panic_chn) {
       uint8_t before = 0xff, after = 0xff;
       for (int tries = 0; tries < 3 && sdam; ++tries)
         sdam = br_set_bootloader(fuxi_panic_obs, fuxi_panic_chn, &fuxi_panic_arb, 0, &before, &after);
     }
-    const uint64_t ms = (uint64_t)fuxi_panic_fb_secs * 1000;
-    (void)fuxi_gh_call(FuxiGhControl, FuxiGhDisable, 0);
-    int32_t r = fuxi_gh_call(FuxiGhSetTime, ms, ms);   // bark = bite: no bark interrupt inside the panic
-    if (!r) r = fuxi_gh_call(FuxiGhControl, FuxiGhEnable, 0);
-    if (!r) (void)fuxi_gh_call(FuxiGhPing, 0, 0);
-    fuxi_panic_fb_state[1] = 1; fuxi_panic_fb_state[2] = r; fuxi_panic_fb_state[3] = sdam;
-    printf("\nfuxi panic-fb: SDAM bootloader rc %d, Gunyah bite in %u s rc %d\n", sdam, fuxi_panic_fb_secs, r);
+    fuxi_panic_fb_state[3] = sdam;
     if (r) {
       delay(3000000);
       (void)qcom_reset_request(0);
@@ -287,6 +289,11 @@ void fuxi_panic_fb_install(void) {
   static int done;
   if (done) return;
   done = 1;
+  // claude 12-10 v2: v21 test (fuxi-panic-test=1) stopped before the hook could arm Gunyah; only the 60 s auto-fb brought the
+  // phone back. fuxi_hwdt_start_early had no caller on iOS 27, so the hwdt armed only in sheng_boot_watchdog_policy, after the
+  // scratch-mount panic site. Start it here (bsd_init): its boot deadline (fuxi-hwdt-boot, default 90 s) and the auto-fb + 15 s
+  // backstop stop the pings whatever the panic path does.
+  fuxi_hwdt_start();
 #if DEVELOPMENT || DEBUG
   unsigned secs = 10;
   (void)PE_parse_boot_argn("fuxi-panic-fb", &secs, sizeof(secs));
@@ -316,3 +323,7 @@ void fuxi_panic_fb_install(void) {
   fuxi_panic_fb_state[0] = -2;
 #endif
 }
+// claude 12-10 v2: nothing set fuxi_hwdt_launchd on iOS 27, so the boot deadline would also bite a healthy boot; the launchd
+// policy hook marks it (after the fuxi-panic-test site).
+void fuxi_hwdt_mark_launchd(void);
+void fuxi_hwdt_mark_launchd(void) { fuxi_hwdt_launchd = 1; }
