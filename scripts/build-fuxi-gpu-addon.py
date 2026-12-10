@@ -895,6 +895,11 @@ def main():
     parser.add_argument('--bluetooth', action='store_true', help='Bundle signed QcaBluetooth userspace, WCN7850 BT firmware, and BTAudioHALPlugin.driver')
     parser.add_argument('--qca-bluetooth', type=Path, default=None, help='Path to QcaBluetooth checkout')
     parser.add_argument('--os-bt-dir', type=Path, default=None, help='Cached OS bluetoothd + BTAudioHALPlugin.driver root')
+    # Apple ID stack: ported verbatim from Mrioosts/UniXNU-fuxi main (8dc6f2a, build-fuxi-gpu-addon.py).
+    parser.add_argument('--appleid', action='store_true', help='Bundle signed libFuxiAppleID.dylib (+ optional Absinthe relay config / fuxi-fpengine)')
+    parser.add_argument('--absinthe-relay', default='', help='Optional Mac Absinthe relay host[:port] for libFuxiAppleID.dylib')
+    parser.add_argument('--fpengine-bin', type=Path, default=None, help='Optional prebuilt arm64 fuxi-fpengine binary')
+    parser.add_argument('--fp-engines-dir', type=Path, default=None, help='Optional directory containing libCoreADI.so / libstoreapi.so')
     args = parser.parse_args()
 
     device = Path(__file__).resolve().parents[1]
@@ -959,6 +964,7 @@ def main():
             path.write_text(original)
     wifi_report = None
     wifi_cache_report = None
+    appleid_report = None
     with tempfile.TemporaryDirectory(prefix='fuxi-gpu-addon-', dir=out_addon.parent) as td:
         work = Path(td)
         candidate_addon = work / 'gpuaddon.bin'
@@ -968,6 +974,35 @@ def main():
             env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)),
             check=True,
         )
+        appleid_daemons_dir = None
+        if args.appleid and args.target != 'macos27':
+            appleid_dir = work / 'appleid'
+            appleid_cmd = [
+                sys.executable, str(device / 'scripts/build-appleid-userspace.py'),
+                str(appleid_dir), args.target,
+            ]
+            if args.absinthe_relay:
+                appleid_cmd += ['--absinthe-relay', args.absinthe_relay]
+            if args.fpengine_bin is not None:
+                appleid_cmd += ['--fpengine-bin', str(args.fpengine_bin)]
+            if args.fp_engines_dir is not None:
+                appleid_cmd += ['--fp-engines-dir', str(args.fp_engines_dir)]
+            subprocess.run(appleid_cmd, cwd=device, check=True)
+            appleid_report = json.loads((appleid_dir / 'report.json').read_text())
+            appleid_dirs = []
+            for prefix, relative in appleid_report.get('directories', {}).items():
+                appleid_dirs += [prefix, str(appleid_dir / relative)]
+            if appleid_dirs:
+                appleid_addon = work / 'gpuaddon-appleid.bin'
+                subprocess.run(
+                    [sys.executable, str(unixnu / 'scripts/addon-add-dir.py'),
+                     str(candidate_addon), str(appleid_addon), *appleid_dirs],
+                    cwd=unixnu,
+                    check=True,
+                )
+                candidate_addon = appleid_addon
+            if (appleid_dir / 'daemons').is_dir():
+                appleid_daemons_dir = appleid_dir / 'daemons'
         if args.wifi:
             wifi_dir = work / 'wifi'
             subprocess.run(
@@ -977,6 +1012,9 @@ def main():
                 check=True,
             )
             wifi_report = json.loads((wifi_dir / 'report.json').read_text())
+            if appleid_daemons_dir is not None:
+                for plist_file in sorted(appleid_daemons_dir.glob('*.plist')):
+                    shutil.copy2(plist_file, wifi_dir / 'daemons' / plist_file.name)
             extra = []
             if wifi_report.get('firmware_prefix'):
                 extra += [wifi_report['firmware_prefix'], str(wifi_dir / 'firmware')]
@@ -1123,6 +1161,8 @@ def main():
         report['wifi'] = wifi_report
     if wifi_cache_report is not None:
         report['wifi_launchd_cache'] = wifi_cache_report
+    if appleid_report is not None:
+        report['appleid'] = appleid_report
     out_addon.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'PASS: fuxi GPU+WiFi addon ({out_addon.stat().st_size} bytes) + owner trust ({len(hashes)} CDHashes)')
 
