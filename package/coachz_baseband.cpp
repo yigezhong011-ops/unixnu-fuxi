@@ -1724,14 +1724,61 @@ static IOReturn bb_open(IOService *service, task_t task, void *security, UInt32 
   return kIOReturnSuccess;
 }
 
+/* Claude 12-10 night, ported from GIT-LINCC/nx789j-hakios-ios26 (HakiosBaseband.cpp setBootstageProperty, docs/baseband/
+ * m0_commcenter_re.md 1.1): Apple's AppleBasebandPCIControl publishes "bootstage" as a 32-bit number (0 PBL, 1 SBL, 2 AMSS) and
+ * sends interest message 0xe3ff8100 with a 24-byte {abpErrorType, pad, arg1 = stage, arg2} when it changes.
+ * libTelephonyBasebandDynamic treats bootstage < 2 as "baseband down", and BootModule's Fake Boot path waits for bootstage 2.
+ * Our services are published only once the modem's QRTR is up (coachz_baseband_configure), so the modem is in AMSS from the start:
+ * bootstage is 2 at start(), and after ABM opens the control client the ready event goes out at 1, 3 and 5 s (ABM registers its
+ * interest notification after the open). */
+static const uint32_t kBbMsgCtrlEvent = 0xe3ff8100u;
+struct bb_abp_event { uint32_t error_type; uint32_t pad; uint64_t arg1; uint64_t arg2; };
+static IOService *bb_ctrl_service;
+static thread_call_t bb_ctrl_ready_call;
+static uint32_t bb_ctrl_ready_left, bb_ctrl_ready_sent;
+static void bb_ctrl_ready(thread_call_param_t, thread_call_param_t)
+{
+  IOService *service = bb_ctrl_service;
+  if (!service) return;
+  bb_abp_event ev = { 0, 0, 2, 0 };
+  const IOReturn r = service->messageClients(kBbMsgCtrlEvent, &ev, sizeof ev);
+  bb_ctrl_ready_sent++;
+  printf("COACHZ baseband: PCIControl ready event %u (bootstage 2, message 0x%x) -> 0x%x\n", bb_ctrl_ready_sent, kBbMsgCtrlEvent, r);
+  if (bb_ctrl_ready_left && --bb_ctrl_ready_left && bb_ctrl_ready_call) {
+    uint64_t deadline;
+    clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+    thread_call_enter_delayed(bb_ctrl_ready_call, deadline);
+  }
+}
+
 class AppleBasebandPCIControl : public IOService {
   OSDeclareDefaultStructors(AppleBasebandPCIControl)
 public:
+  bool start(IOService *provider) override
+  {
+    if (!IOService::start(provider)) return false;
+    OSNumber *stage = OSNumber::withNumber(2ULL, 32);
+    if (stage) {
+      setProperty("bootstage", stage);
+      stage->release();
+    }
+    bb_ctrl_service = this;
+    if (!bb_ctrl_ready_call) bb_ctrl_ready_call = thread_call_allocate(bb_ctrl_ready, nullptr);
+    printf("COACHZ baseband: PCIControl bootstage 2 (AMSS) published\n");
+    return true;
+  }
   IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
   {
     static uint32_t seen;
     bb_note_open("AppleBasebandPCIControl", type, &seen);
-    return bb_open<AppleBasebandPCIControlUserClient>(this, t, s, type, p, out);
+    const IOReturn r = bb_open<AppleBasebandPCIControlUserClient>(this, t, s, type, p, out);
+    if (r == kIOReturnSuccess && bb_ctrl_ready_call) {
+      bb_ctrl_ready_left = 3;
+      uint64_t deadline;
+      clock_interval_to_deadline(1000, kMillisecondScale, &deadline);
+      thread_call_enter_delayed(bb_ctrl_ready_call, deadline);
+    }
+    return r;
   }
   IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override { return newUserClient(t, s, type, nullptr, out); }
 };

@@ -247,6 +247,21 @@ int main(void)
             }
             fflush(stdout);
         }
+        // Claude 12-10 night: libFuxiAppleID's baseband Fake Boot runs inside CommCenter (fuxi-cc=1) and writes its result to
+        // CommCenter's home; its os_log text never reaches this stream. Print the file at 30 s and 90 s, then remove it.
+        for (int round = 0; round < 2; ++round) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (round ? 90 : 30) * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                const char *path = "/private/var/wireless/fuxi-fakeboot.txt";
+                FILE *f = fopen(path, "r");
+                char line[256];
+                int n = 0;
+                while (f && fgets(line, sizeof line, f)) { printf("FXLOG %s", line); ++n; }
+                if (f) fclose(f);
+                printf("FXLOG FuxiFakeBoot file: %d lines at %d s\n", n, round ? 90 : 30);
+                fflush(stdout);
+                if (round) unlink(path);
+            });
+        }
         if (!forPid || !resume || !formatted) {sleep(3600); return 1;}
         static double windowStart;
         static unsigned windowLines, dropped, layoutA, layoutB, seen, kept;

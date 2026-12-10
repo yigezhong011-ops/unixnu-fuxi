@@ -763,6 +763,77 @@ static void fuxi_image_added(const struct mach_header *mh, intptr_t slide) {
     fuxi_install_hooks();
 }
 
+// ---------------------------------------------------------------- baseband Fake Boot (CommCenter only)
+// Claude 12-10 night, ported from GIT-LINCC/nx789j-hakios-ios26 userland/inject_bb26.c (rw_bb26_decode_cap_bool_cache): ABM's
+// BootModule::boot_sync takes Apple's own "Faking bootup" -> "Wait for Ready on Fake Boot" path when capabilities::abs::shouldBoot()
+// is false: no PBL / Sahara / prepareRemoteData, it only waits for AppleBasebandPCIControl bootstage 2, which our bridge publishes
+// (the kernel boots the modem itself). shouldBoot() caches its answer in a writable __DATA_DIRTY byte behind a __cxa_guard byte,
+// so no code page changes: the 7-instruction prologue is checked exactly, the function runs once so the guard completes, then the
+// cached byte becomes 0. shouldPanicOnBasebandReset() gets the same treatment (0) when its prologue matches.
+// iOS 27 24A446 shouldBoot (probe round 56): adrp x8 / add x8,x8 / ldaprb w8,[x8] / tbz w8,#0 / adrp x8 / ldrb w0,[x8,#] / ret.
+// CommCenter runs only with fuxi-cc=1. The result goes to /private/var/wireless/fuxi-fakeboot.txt (CommCenter's own home, it
+// runs as _wireless), which fuxi-logdump prints to the serial console: os_log text from this dylib never reaches it.
+#if __has_include(<ptrauth.h>)
+#include <ptrauth.h>
+#endif
+static bool fuxi_adrp_x8(uint64_t pc, uint32_t insn, uint64_t *page) {
+    if ((insn & 0x9F00001Fu) != 0x90000008u) return false;
+    const uint64_t immlo = (insn >> 29) & 3u, immhi = (insn >> 5) & 0x7FFFFu;
+    int64_t imm = (int64_t)((immhi << 2) | immlo);
+    if (imm & (1LL << 20)) imm -= (1LL << 21);
+    *page = (pc & ~0xFFFull) + (uint64_t)(imm << 12);
+    return true;
+}
+// Returns the cached byte's address, or 0 when the prologue is not the expected one.
+static uint8_t *fuxi_cap_bool_cache(void *fn, uint8_t **guard_out) {
+    uint64_t pc = (uint64_t)fn;
+#if __has_feature(ptrauth_calls)
+    pc = (uint64_t)ptrauth_strip(fn, ptrauth_key_function_pointer);
+#endif
+    const uint32_t *in = (const uint32_t *)pc;
+    uint64_t gpage, fpage;
+    if (!fuxi_adrp_x8(pc, in[0], &gpage)) return NULL;
+    if ((in[1] & 0xFFC003FFu) != 0x91000108u) return NULL;          // add x8, x8, #imm
+    if (in[2] != 0x38BFC108u) return NULL;                           // ldaprb w8, [x8]
+    if ((in[3] & 0xFFF8001Fu) != 0x36000008u) return NULL;           // tbz w8, #0, fwd
+    if (!fuxi_adrp_x8(pc + 16, in[4], &fpage)) return NULL;
+    if ((in[5] & 0xFFC003FFu) != 0x39400100u) return NULL;           // ldrb w0, [x8, #imm]
+    if (in[6] != 0xD65F03C0u) return NULL;                           // ret
+    uint8_t *guard = (uint8_t *)(gpage + ((in[1] >> 10) & 0xFFFu));
+    uint8_t *flag = (uint8_t *)(fpage + ((in[5] >> 10) & 0xFFFu));
+    const uint64_t span = (uint64_t)guard > (uint64_t)flag ? (uint64_t)guard - (uint64_t)flag : (uint64_t)flag - (uint64_t)guard;
+    if (span > 0x10000u) return NULL;
+    *guard_out = guard;
+    return flag;
+}
+static int fuxi_cap_force(void *lib, const char *sym, uint8_t want, int *before) {
+    void *fn = lib ? dlsym(lib, sym) : NULL;
+    *before = -1;
+    if (!fn) return -1;                                               // symbol missing
+    uint8_t *guard = NULL;
+    uint8_t *flag = fuxi_cap_bool_cache(fn, &guard);
+    if (!flag) return -2;                                             // prologue differs: leave it alone
+    *before = ((bool (*)(void))fn)() ? 1 : 0;                         // completes the __cxa_guard
+    if ((__atomic_load_n(guard, __ATOMIC_ACQUIRE) & 1u) == 0) return -3;
+    __atomic_store_n(flag, want, __ATOMIC_RELEASE);
+    return ((bool (*)(void))fn)() ? 1 : 0;                            // what callers see now
+}
+static void fuxi_bb_fake_boot(void) {
+    void *lib = dlopen("/usr/lib/libTelephonyCapabilities.dylib", RTLD_NOW);
+    int b1 = -1, b2 = -1;
+    const int boot = fuxi_cap_force(lib, "_ZN12capabilities3abs10shouldBootEv", 0, &b1);
+    const int panic = fuxi_cap_force(lib, "_ZN12capabilities3abs26shouldPanicOnBasebandResetEv", 0, &b2);
+    char line[160];
+    snprintf(line, sizeof line, "FuxiFakeBoot pid %d: shouldBoot %d -> %d, shouldPanicOnBasebandReset %d -> %d (lib %d)\n",
+             getpid(), b1, boot, b2, panic, lib != NULL);
+    int fd = open("/private/var/wireless/fuxi-fakeboot.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        (void)write(fd, line, strlen(line));
+        close(fd);
+    }
+    os_log_error(gLog, "%{public}s", line);
+}
+
 __attribute__((constructor)) static void fuxi_appleid_init(void) {
     const char *prog = getprogname();
     gLog = os_log_create("org.unixnu.fuxi.appleid", "compat");
@@ -784,26 +855,5 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
         fuxi_install_hooks();
         _dyld_register_func_for_add_image(fuxi_image_added);
     }
-    // Claude 12-10 (baseband, log only): which radio / vendor libTelephonyUtilDynamic derives from the MobileGestalt model.
-    // iOS 27 ABM never starts the Qualcomm boot; the product->radio->vendor tables suggest the newest models map to vendor 3.
-    // Read-only calls, once, from mobileactivationd and akd (already injected); CommCenter itself is not touched.
-    if (!strcmp(prog, "mobileactivationd") || !strcmp(prog, "akd")) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            void *h = dlopen("/usr/lib/libTelephonyUtilDynamic.dylib", RTLD_NOW | RTLD_NOLOAD);
-            if (!h) h = dlopen("/usr/lib/libTelephonyUtilDynamic.dylib", RTLD_NOW);
-            struct HwModel { uint32_t a, b, c; };
-            typedef HwModel (*GetModelFn)(void);
-            typedef int (*GetIntFn)(void);
-            GetModelFn getModel = h ? (GetModelFn)dlsym(h, "TelephonyCapabilitiesGetHardwareModel") : NULL;
-            GetIntFn getRadio = h ? (GetIntFn)dlsym(h, "TelephonyRadiosGetRadio") : NULL;
-            GetIntFn getVendor = h ? (GetIntFn)dlsym(h, "TelephonyRadiosGetVendor") : NULL;
-            GetIntFn getProduct = h ? (GetIntFn)dlsym(h, "TelephonyRadiosGetProduct") : NULL;
-            HwModel m = getModel ? getModel() : HwModel{0xffffffffu, 0xffffffffu, 0xffffffffu};
-            int radio = getRadio ? getRadio() : -1, vendor = getVendor ? getVendor() : -1, product = getProduct ? getProduct() : -1;
-            // fuxi-logdump rate-limits the console; "Baseband state" is one of its always-kept words (d1 dropped the plain line).
-            os_log_error(gLog, "FuxiRadio Baseband state: %{public}s model %u %u %u product %d radio %d vendor %d (lib %p fns %d%d%d%d)", prog,
-                         m.a, m.b, m.c, product, radio, vendor, h, getModel != NULL, getProduct != NULL, getRadio != NULL, getVendor != NULL);
-            fprintf(stderr, "FuxiRadio: %s model %u %u %u product %d radio %d vendor %d\n", prog, m.a, m.b, m.c, product, radio, vendor);
-        });
-    }
+    if (!strcmp(prog, "CommCenter")) fuxi_bb_fake_boot();
 }

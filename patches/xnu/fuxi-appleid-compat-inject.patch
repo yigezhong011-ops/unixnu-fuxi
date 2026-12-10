@@ -4,7 +4,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 2467b24..a7f393b 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -2044,6 +2044,54 @@ grade:
+@@ -2044,6 +2044,55 @@ grade:
  	}
  #endif
  
@@ -34,6 +34,7 @@ index 2467b24..a7f393b 100644
 +						"/Applications/Preferences.app/Preferences",
 +						"/System/Applications/Preferences.app/Preferences",
 +						"/Applications/AppStore.app/AppStore",
++						"/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter",
 +					};
 +					for (size_t i = 0; i < sizeof(fuxi_appleid_targets) / sizeof(fuxi_appleid_targets[0]); ++i) {
 +						if (strcmp(fpath, fuxi_appleid_targets[i]) == 0) {
