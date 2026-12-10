@@ -961,7 +961,7 @@ static void fuxi_image_added(const struct mach_header *mh, intptr_t slide) {
 // cached byte becomes 0. shouldPanicOnBasebandReset() gets the same treatment (0) when its prologue matches.
 // iOS 27 24A446 shouldBoot (probe round 56): adrp x8 / add x8,x8 / ldaprb w8,[x8] / tbz w8,#0 / adrp x8 / ldrb w0,[x8,#] / ret.
 // CommCenter runs only with fuxi-cc=1. 12-11: also abm-helper (hakios injects both). The result goes to
-// /private/var/wireless/Library/Logs/fuxi-fakeboot.txt (cc3: the old path in /private/var/wireless stayed empty; ABM writes its own
+// /private/var/tmp/fuxi-fakeboot.txt (cc3/cc4: files under /private/var/wireless never showed up; ABM writes its own
 // logs under Library/Logs), and to os_log, which fuxi-logdump now always keeps for "Fuxi" lines (cc3: dropped by the rate limit). It
 // is printed to the serial console by fuxi-logdump at 30 s and 90 s.
 #if __has_include(<ptrauth.h>)
@@ -1014,16 +1014,29 @@ static void fuxi_bb_fake_boot(void) {
     int b1 = -1, b2 = -1;
     const int boot = fuxi_cap_force(lib, "_ZN12capabilities3abs10shouldBootEv", 0, &b1);
     const int panic = fuxi_cap_force(lib, "_ZN12capabilities3abs26shouldPanicOnBasebandResetEv", 0, &b2);
-    char line[160];
-    snprintf(line, sizeof line, "FuxiFakeBoot %s pid %d: shouldBoot %d -> %d, shouldPanicOnBasebandReset %d -> %d (lib %d)\n",
+    // cc4: nothing arrived from /private/var/wireless/Library/Logs (logdump saw 0 files there) and the constructor's os_log ran
+    // before logdump's stream was up. /private/var/tmp is world-writable; the line is logged again at 25 s with what shouldBoot()
+    // answers then (the value ABM's boot_sync would read).
+    static char line[200];
+    snprintf(line, sizeof line, "FuxiFakeBoot %s pid %d: shouldBoot %d -> %d, shouldPanicOnBasebandReset %d -> %d (lib %d)",
              getprogname(), getpid(), b1, boot, b2, panic, lib != NULL);
-    int fd = open("/private/var/wireless/Library/Logs/fuxi-fakeboot.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    char rec[240];
+    int fd = open("/private/var/tmp/fuxi-fakeboot.txt", O_WRONLY | O_CREAT | O_APPEND, 0666);
     const int open_errno = fd >= 0 ? 0 : errno;
+    snprintf(rec, sizeof rec, "%s, file errno %d\n", line, open_errno);
     if (fd >= 0) {
-        (void)write(fd, line, strlen(line));
+        (void)write(fd, rec, strlen(rec));
         close(fd);
     }
-    os_log_error(gLog, "%{public}s (file errno %d)", line, open_errno);
+    os_log_error(gLog, "%{public}s", rec);
+    void *sb = lib ? dlsym(lib, "_ZN12capabilities3abs10shouldBootEv") : NULL;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        char later[300];
+        snprintf(later, sizeof later, "FuxiFakeBoot at 25 s: %s; shouldBoot now %d\n", line, sb ? (((bool (*)(void))sb)() ? 1 : 0) : -1);
+        int f2 = open("/private/var/tmp/fuxi-fakeboot.txt", O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (f2 >= 0) { (void)write(f2, later, strlen(later)); close(f2); }
+        os_log_error(gLog, "%{public}s", later);
+    });
 }
 
 __attribute__((constructor)) static void fuxi_appleid_init(void) {
