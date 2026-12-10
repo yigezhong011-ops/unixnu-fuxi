@@ -984,8 +984,15 @@ def main():
                 plist_path = (args.os_launchd_plist.expanduser().resolve()
                               if args.os_launchd_plist else (work / 'os-launchd.plist'))
                 ensure_os_launchd_plist(unixnu, device, args.os, plist_path, args.keep_dmg, mod, work)
+                # fuxi 12-10: FUXI_CC_DEBUG_LOG=1 (diagnostic builds only) runs CommCenter with OS_ACTIVITY_MODE=debug, so BootModule's
+                # debug-level state lines ("transport is ready", "boot state changing") reach the log stream; the Data-side logging
+                # preference plists are not read on this port. Off by default: daily images keep CommCenter's normal logging.
+                job_environment = None
+                if os.environ.get('FUXI_CC_DEBUG_LOG') == '1':
+                    job_environment = {'com.apple.CommCenter': {'OS_ACTIVITY_MODE': 'debug'}}
+                    print('fuxi: CommCenter OS_ACTIVITY_MODE=debug (FUXI_CC_DEBUG_LOG=1)', flush=True)
                 wifi_cache_report = mod.merge_launchd_cache(
-                    plist_path, wifi_dir / 'daemons', wifi_dir / 'xpc/launchd.plist',
+                    plist_path, wifi_dir / 'daemons', wifi_dir / 'xpc/launchd.plist', job_environment,
                 )
                 wifi_cache_report.update(mod.sign_launchd_cache(wifi_dir / 'xpc/launchd.plist'))
                 extra += ['xpc', str(wifi_dir / 'xpc')]
