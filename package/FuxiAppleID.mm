@@ -764,7 +764,7 @@ static void fuxi_image_added(const struct mach_header *mh, intptr_t slide) {
 }
 
 // ---------------------------------------------------------------- baseband Fake Boot (CommCenter only)
-// Claude 12-10 night, ported from GIT-LINCC/nx789j-hakios-ios26 userland/inject_bb26.c (rw_bb26_decode_cap_bool_cache): ABM's
+// Claude 12-10 night, ported from GIT-LINCC/nx789j-hakios-ios26 (MPL-2.0) userland/inject_bb26.c (rw_bb26_decode_cap_bool_cache): ABM's
 // BootModule::boot_sync takes Apple's own "Faking bootup" -> "Wait for Ready on Fake Boot" path when capabilities::abs::shouldBoot()
 // is false: no PBL / Sahara / prepareRemoteData, it only waits for AppleBasebandPCIControl bootstage 2, which our bridge publishes
 // (the kernel boots the modem itself). shouldBoot() caches its answer in a writable __DATA_DIRTY byte behind a __cxa_guard byte,

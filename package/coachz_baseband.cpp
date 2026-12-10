@@ -1724,7 +1724,7 @@ static IOReturn bb_open(IOService *service, task_t task, void *security, UInt32 
   return kIOReturnSuccess;
 }
 
-/* Claude 12-10 night, ported from GIT-LINCC/nx789j-hakios-ios26 (HakiosBaseband.cpp setBootstageProperty, docs/baseband/
+/* Claude 12-10 night, ported from GIT-LINCC/nx789j-hakios-ios26 (MPL-2.0; HakiosBaseband.cpp setBootstageProperty, docs/baseband/
  * m0_commcenter_re.md 1.1): Apple's AppleBasebandPCIControl publishes "bootstage" as a 32-bit number (0 PBL, 1 SBL, 2 AMSS) and
  * sends interest message 0xe3ff8100 with a 24-byte {abpErrorType, pad, arg1 = stage, arg2} when it changes.
  * libTelephonyBasebandDynamic treats bootstage < 2 as "baseband down", and BootModule's Fake Boot path waits for bootstage 2.
