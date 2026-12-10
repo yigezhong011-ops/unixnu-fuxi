@@ -30,23 +30,24 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: what BootModule waits for before changeState (round 23)
+      - name: IOKit names iOS 27 ABM matches (round 24)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
           DSC=/tmp/dsc/dyld_shared_cache_arm64e
-          # v20: BootModule logged "Failed to get the MobileAsset PT requested triggered by BootModule Started", then nothing until
-          # the 29 s boot.mod timeout. Print the log strings and calls of start, registerEventHandlers, boot_sync and the transport handlers.
-          for I in libBasebandManager.dylib libBasebandManagerDAL.dylib; do
-            ipsw dsc symaddr "$DSC" --image $I 2>/dev/null | grep -E '__ZN10BootModule|__ZN13BootModuleDAL|__ZZN10BootModule|__ZZN13BootModuleDAL|____ZN10BootModule' \
-              | grep -E 'start|registerEventHandlers|boot_sync|bootstrap|Transport|transport|changeState|handleBoot|powerOn|checkFSSync|waitFor' \
-              | grep -v -E 'stub|copy_helper|destroy_helper|unique_ptr|D1Ev|D2Ev' | cut -c1-230 > /tmp/f-$I.txt
-            echo "##### $I: $(wc -l < /tmp/f-$I.txt) functions"; cut -c1-200 /tmp/f-$I.txt | head -60
-            grep -o -E '^0x[0-9a-f]+' /tmp/f-$I.txt | sort -u | head -40 | while read -r A; do
-              echo "=== $(grep "^$A" /tmp/f-$I.txt | head -1 | awk '{print $3}' | cut -c1-150)"
-              ipsw dsc disass "$DSC" --vaddr $A --count 220 --demangle 2>&1 | sed -E 's/^ *//' | grep -E '; "|bl\s+[A-Za-z_]' | grep -v -E 'operator delete|operator new|Block_|dispatch_re|os_log_type_enabled|stack_chk|basic_string|shared_ptr|weak_ptr|Unwind|~' | cut -c1-200 | head -45
-            done
+          # v20/local3: our bridge publishes AppleBaseband, AppleBasebandPCIControl and 18 channel ports (the iOS 17 names), but no user
+          # client is ever opened on iOS 27. List what the 24A446 baseband libraries match in IOKit.
+          for Q in "AppleBaseband" "AppleConvergedIPC" "AppleConvergedPCI" "BasebandPCI" "IOServiceMatching" "baseband-chipset" "ABMTransport" "PCIEvent" "IOPCI" "AppleCIO" "ICEPCI" "IPC" ; do
+            echo "##### str: $Q"
+            ipsw dsc str "$DSC" "$Q" 2>/dev/null | grep -E 'libBasebandManager|libTelephony|CommCenter|libBBUpdater|libARI|libKTL|libTransport|libIPC|BasebandPCI|libPCI' | cut -c1-200 | sort -u | head -45
           done
+          echo "##### xref Listening for PCI events (libBasebandManager)"
+          A=$(ipsw dsc str "$DSC" "Listening for PCI events" 2>/dev/null | grep 'libBasebandManager.dylib' | grep -o -E '^0x[0-9a-f]+' | head -1)
+          ipsw dsc xref "$DSC" $A --image libBasebandManager.dylib 2>&1 | grep -v -E '^\s+•' | head -4 | tee /tmp/x.txt
+          FN=$(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v $A | head -1)
+          [ -n "$FN" ] && ipsw dsc disass "$DSC" --vaddr $FN --count 120 --demangle 2>&1 | sed -E 's/^ *//' | grep -E '; "|bl\s+[A-Za-z_]' | grep -v -E 'operator delete|Block_|os_log_type_enabled|stack_chk|~' | cut -c1-200 | head -60
+          echo "##### transport classes"
+          ipsw dsc symaddr "$DSC" --image libBasebandManager.dylib 2>/dev/null | grep -o -E '__ZN[0-9]+[A-Za-z]*(Transport|PCI|IOKit|Ioreg|IOReg)[A-Za-z]*' | sort | uniq -c | sort -rn | head -40
           echo done
