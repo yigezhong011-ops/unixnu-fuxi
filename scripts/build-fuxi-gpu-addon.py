@@ -984,16 +984,28 @@ def main():
                 plist_path = (args.os_launchd_plist.expanduser().resolve()
                               if args.os_launchd_plist else (work / 'os-launchd.plist'))
                 ensure_os_launchd_plist(unixnu, device, args.os, plist_path, args.keep_dmg, mod, work)
+                wifi_cache_report = mod.merge_launchd_cache(
+                    plist_path, wifi_dir / 'daemons', wifi_dir / 'xpc/launchd.plist',
+                )
                 # fuxi 12-10: FUXI_CC_DEBUG_LOG=1 (diagnostic builds only) runs CommCenter with OS_ACTIVITY_MODE=debug, so BootModule's
                 # debug-level state lines ("transport is ready", "boot state changing") reach the log stream; the Data-side logging
                 # preference plists are not read on this port. Off by default: daily images keep CommCenter's normal logging.
-                job_environment = None
+                # Set here, not through merge_launchd_cache's job_environment: the OS has two jobs labelled com.apple.CommCenter
+                # (com.apple.CommCenter.plist and -noncellular.plist, picked by the device tree) and that helper wants exactly one.
                 if os.environ.get('FUXI_CC_DEBUG_LOG') == '1':
-                    job_environment = {'com.apple.CommCenter': {'OS_ACTIVITY_MODE': 'debug'}}
-                    print('fuxi: CommCenter OS_ACTIVITY_MODE=debug (FUXI_CC_DEBUG_LOG=1)', flush=True)
-                wifi_cache_report = mod.merge_launchd_cache(
-                    plist_path, wifi_dir / 'daemons', wifi_dir / 'xpc/launchd.plist', job_environment,
-                )
+                    import plistlib
+                    cache_path = wifi_dir / 'xpc/launchd.plist'
+                    cache = plistlib.loads(cache_path.read_bytes())
+                    hits = 0
+                    for job in cache.get('LaunchDaemons', {}).values():
+                        if job.get('Label') == 'com.apple.CommCenter':
+                            job.setdefault('EnvironmentVariables', {})['OS_ACTIVITY_MODE'] = 'debug'
+                            hits += 1
+                    if not hits:
+                        raise SystemExit('FUXI_CC_DEBUG_LOG=1 but no com.apple.CommCenter job in the launchd cache')
+                    cache_path.write_bytes(plistlib.dumps(cache, fmt=plistlib.FMT_BINARY, sort_keys=False))
+                    wifi_cache_report['fuxi_cc_debug_log'] = hits
+                    print(f'fuxi: CommCenter OS_ACTIVITY_MODE=debug in {hits} jobs (FUXI_CC_DEBUG_LOG=1)', flush=True)
                 wifi_cache_report.update(mod.sign_launchd_cache(wifi_dir / 'xpc/launchd.plist'))
                 extra += ['xpc', str(wifi_dir / 'xpc')]
             combined_addon = work / 'gpuaddon-wifi.bin'
