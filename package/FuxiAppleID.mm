@@ -800,7 +800,8 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
             GetIntFn getProduct = h ? (GetIntFn)dlsym(h, "TelephonyRadiosGetProduct") : NULL;
             HwModel m = getModel ? getModel() : HwModel{0xffffffffu, 0xffffffffu, 0xffffffffu};
             int radio = getRadio ? getRadio() : -1, vendor = getVendor ? getVendor() : -1, product = getProduct ? getProduct() : -1;
-            os_log_error(gLog, "FuxiRadio: %{public}s model %u %u %u product %d radio %d vendor %d (lib %p fns %d%d%d%d)", prog,
+            // fuxi-logdump rate-limits the console; "Baseband state" is one of its always-kept words (d1 dropped the plain line).
+            os_log_error(gLog, "FuxiRadio Baseband state: %{public}s model %u %u %u product %d radio %d vendor %d (lib %p fns %d%d%d%d)", prog,
                          m.a, m.b, m.c, product, radio, vendor, h, getModel != NULL, getProduct != NULL, getRadio != NULL, getVendor != NULL);
             fprintf(stderr, "FuxiRadio: %s model %u %u %u product %d radio %d vendor %d\n", prog, m.a, m.b, m.c, product, radio, vendor);
         });
