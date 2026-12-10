@@ -618,7 +618,7 @@ void zapRow() {
     setRow(2, row);
 }
 void zapEnd() {
-    IOSleep(2000);
+    // 12-10: upstream b638503 (Mrioosts) dropped the 2 s sleep here; it only delayed boot.
     native_gpu_zap_free[1] = &vm_page_free_count ? vm_page_free_count : 0;
     zapRow();
 }
