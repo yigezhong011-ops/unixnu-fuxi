@@ -43,6 +43,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <mach/mach_time.h>
 #include <string.h>
 #include "AppsSmmuLock.h"
@@ -208,6 +209,8 @@ void voteDomain(unsigned d) {
 
 struct Levels;
 static volatile bool gDisplayPowered = true;
+static volatile uint32_t gGovWakeSeq;
+static volatile uint32_t gGovWantInputWake;
 static uint8_t gL3Index[kLutEntries];
 static uint32_t gL3KHz[kLutEntries];
 static unsigned gL3Count;
@@ -797,7 +800,7 @@ void governorThread(void *, wait_result_t) {
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
     uint32_t memTier = 0;
     uint64_t memDownNs = 0;
-    bool fastPoll = false;
+    bool fastPoll = false, prevBoost = false;
     ShengThermalBoostSnapshot lastValidTsnap = {};
     bool haveLastValidTsnap = false;
     uint64_t d1ClipHoldNs = 0, d1ActiveHoldNs = 0;
@@ -805,7 +808,24 @@ void governorThread(void *, wait_result_t) {
     uint32_t curRecMask = SHENG_CPU_MASK_ALL;
     for (;;) {
         const bool dispSleep = !__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE);
-        IOSleep(dispSleep ? 100 : (fastPoll ? 8 : 16));
+        const uint32_t sleepMs = dispSleep ? 100u : (fastPoll ? 8u : 16u);
+        if (!dispSleep && !prevBoost && boostAbs) {   // upstream 2d715f4: wake on input instead of finishing the poll sleep
+            const uint32_t seenWake = __atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&gGovWantInputWake, 1u, __ATOMIC_SEQ_CST);
+            if (hidActivity() != hidCount) {
+                __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
+            } else {
+                assert_wait_timeout((event_t)&gGovWakeSeq, THREAD_UNINT, sleepMs, kMillisecondScale);
+                if (__atomic_load_n(&gGovWakeSeq, __ATOMIC_ACQUIRE) != seenWake || hidActivity() != hidCount) {
+                    clear_wait(current_thread(), THREAD_AWAKENED);
+                } else {
+                    thread_block(THREAD_CONTINUE_NULL);
+                }
+                __atomic_store_n(&gGovWantInputWake, 0u, __ATOMIC_RELEASE);
+            }
+        } else {
+            IOSleep(sleepMs);
+        }
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
@@ -833,6 +853,7 @@ void governorThread(void *, wait_result_t) {
         const bool framing = displayOn && t < frameEnd;
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         const bool boost = displayOn && t < boostEnd;
+        prevBoost = boost;
         uint64_t busy[3] = {};   // per mille of the busiest CPU
         uint32_t cpuBusy[kCpus] = {};
         for (unsigned c = 0; c < kCpus; ++c) {
@@ -1259,6 +1280,18 @@ extern "C" void sheng_cpufreq_poll(void) {
 
 extern "C" void fuxi_cpufreq_display_power(bool on) {
     __atomic_store_n(&gDisplayPowered, on, __ATOMIC_RELEASE);
+    if (on) {
+        __atomic_fetch_add(&gGovWakeSeq, 1u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gGovWakeSeq);
+    }
+}
+
+extern "C" void fuxi_cpufreq_wake(void) {
+    if (!__atomic_load_n(&gGovWantInputWake, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&gGovWantInputWake, 0u, __ATOMIC_ACQ_REL)) {
+        __atomic_fetch_add(&gGovWakeSeq, 1u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gGovWakeSeq);
+    }
 }
 
 extern "C" void sheng_cpufreq_probe(void) {

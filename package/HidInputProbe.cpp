@@ -30,6 +30,8 @@ extern "C" void sheng_battery_probe(void);
 extern "C" void sheng_audio_probe(void);     // AudioProbe.cpp (iOS 17 fuxi port), after the DSP; audio=0 turns it off
 extern "C" void native_fuxi_modem_probe(void); // FuxiModemProbe.cpp, boot-arg fuxi-modem=15
 extern "C" int qcom_reset_request(int mode); // BootUsbDebugGlue.c (mode 1 = fastboot)
+extern "C" void fuxi_cpufreq_wake(void);  // CpuFreqProbe.cpp: wake governor out of idlePoll immediately on input
+extern "C" void fuxi_gpu_dcvs_wake(void); // GpuPowerProbe.cpp: wake GPU DCVS out of idlePoll immediately on touch
 
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -165,10 +167,18 @@ void native_hid_input_observed(unsigned event, int result) {
         native_hid_input_events[event] = native_hid_input_events[event] + 1;
         native_hid_input_results[event] = result;
     }
-    if (event == 6 && native_touch_report_ring) {
-        const uint32_t n = native_touch_report_count;
-        native_touch_report_ring[n & 65535] = mach_absolute_time();
-        native_touch_report_count = n + 1;
+    if (event == 6) {
+        if (native_touch_report_ring) {
+            const uint32_t n = native_touch_report_count;
+            native_touch_report_ring[n & 65535] = mach_absolute_time();
+            native_touch_report_count = n + 1;
+        }
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        fuxi_cpufreq_wake();
+        fuxi_gpu_dcvs_wake();
+    } else if (event == 4 || event == 5) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        fuxi_cpufreq_wake();
     }
 }
 
