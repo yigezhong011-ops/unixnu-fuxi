@@ -55,13 +55,17 @@ static int basebandPrivateLogging(void)
     if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0) return -1;
     const char *at = strstr(args, "fuxi-modem=");
     if (!at || at[11] == '0') return 0;
-    static const char *const paths[] = {
+    static const char *const paths[] = {   // (12-10: + com.apple.telephony.bb.abm)
         "/private/var/preferences/Logging/Subsystems/com.apple.telephony.abm.plist",
         "/private/var/preferences/Logging/Subsystems/com.apple.telephony.bb.plist",
         "/private/var/preferences/Logging/Subsystems/com.apple.CommCenter.plist",
+        "/private/var/preferences/Logging/Subsystems/com.apple.telephony.bb.abm.plist",
     };
     static const char body[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>DEFAULT-OPTIONS</key><dict>"
-        "<key>Enable-Private-Data</key><true/><key>Privacy-Enable-Level</key><string>Private</string></dict></dict></plist>\n";
+        "<key>Enable-Private-Data</key><true/><key>Privacy-Enable-Level</key><string>Private</string>"
+        /* 12-10: BootModule state lines ("Registering event handlers", "transport is ready", "boot state changing") never reached the
+         * stream at the default level; turn the subsystems up to Debug (the stream already asks for INFO|DEBUG). */
+        "<key>Level</key><dict><key>Enable</key><string>Debug</string><key>Persist</key><string>Debug</string></dict></dict></dict></plist>\n";
     mkdir("/private/var/preferences/Logging", 0755);
     mkdir("/private/var/preferences/Logging/Subsystems", 0755);
     int written = 0;
