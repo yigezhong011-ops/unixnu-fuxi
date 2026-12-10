@@ -12,6 +12,7 @@
 
 // fuxi hardware watchdog (included below)
 static void fuxi_hwdt_start(void);
+void fuxi_panic_fb_install(void);   // FuxiHwdt.inc.c (claude 12-10)
 static const char policy_head[] =
  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
  "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -65,6 +66,10 @@ static int append_job_state(const char **cursor, int disabled) {
 static int append_job(const char **cursor) { return append_job_state(cursor, 1); }
 
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
+ fuxi_panic_fb_install();
+ unsigned panic_test = 0;   // claude 12-10: prove panic -> fastboot before the hwdt arms
+ if (PE_parse_boot_argn("fuxi-panic-test", &panic_test, sizeof(panic_test)) && panic_test == 1)
+  panic("fuxi panic-fb test (fuxi-panic-test=1), before the hwdt arms");
  fuxi_hwdt_start();
  proc_t p = process;
  int enabled = 0, error = 0, fd = -1;

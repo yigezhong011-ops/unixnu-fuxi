@@ -36,7 +36,8 @@ extern "C" void fuxi_haptics_probe(void);
 extern "C" void sheng_thermal_probe(void);
 extern "C" void sheng_cpufreq_probe(void);
 extern "C" void sheng_gpu_power_probe(void);
-extern "C" void sheng_video_probe(void) __attribute__((weak_import));   // VideoProbe.cpp (QcomIris VPU), sheng-video=0 leaves it off
+extern "C" void sheng_video_probe(void) __attribute__((weak_import));
+extern "C" void fuxi_panic_fb_install(void) __attribute__((weak_import));   // FuxiHwdt.inc.c: panic -> fastboot (claude 12-10)   // VideoProbe.cpp (QcomIris VPU), sheng-video=0 leaves it off
 extern "C" void fuxi_backlight_display_power(bool on);
 extern "C" void fuxi_cpufreq_display_power(bool on);
 extern "C" void fuxi_gpu_display_power(bool on);
@@ -551,6 +552,7 @@ __attribute__((noreturn, noinline)) void native_legacy_backend_guard(unsigned sl
 }
 
 void native_legacy_display_probe(void) {
+    if (&fuxi_panic_fb_install) fuxi_panic_fb_install();
     if (native_legacy_stage) return;
     native_legacy_stage = 1;
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);

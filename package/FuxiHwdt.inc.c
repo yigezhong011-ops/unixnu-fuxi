@@ -239,3 +239,80 @@ void fuxi_hwdt_start_early(void) { fuxi_hwdt_start(); }
 // claude 12-02 night: fuxi-hwdt-stall=<s> (5..; absent = off). A HIGH thread_call bumps fuxi_hwdt_beat every second; when the
 // timer ISR sees no beat for <s> s (threads stalled while CPU0's interrupts still run: the bb117 boot hang), it prints and panics
 // once with the ArmCpu per-CPU timer/SGI counters and its stack in the panic title; panic_active() then lets Gunyah bite.
+
+// claude 12-10: panic -> fastboot. fuxi-panic-fb=<s> (default 10, 5..32; 0 = off). A panic before fuxi_hwdt_start (the Apple ID
+// session's t1: "offline scratch Data mount failed", kern_exec.c load_init_program, just before sheng_boot_watchdog_policy) spun
+// forever: debug=0x14e sets panicDebugging, so XNU never reaches PEHaltRestart, and PE_halt_restart is NULL on fuxi anyway.
+// fuxi_panic_fb_install() (from native_legacy_display_probe in bsd_init, and again from sheng_boot_watchdog_policy) maps the SPMI
+// pages now, so the panic path allocates nothing, and chains PE_arm_debug_panic_hook (writable on DEVELOPMENT kernels), which
+// PE_panic_hook calls at the start of every panic. The hook writes the SDAM reboot reason "bootloader" (BootResetCore.h, as the
+// hwdt does) and sets the Gunyah watchdog to bite in <s> s with no pings, so the panic text still reaches the serial log before
+// the reset; if Gunyah refuses, it waits 3 s and resets through PSCI SYSTEM_RESET (qcom_reset_request(0), BootUsbDebugGlue.c).
+// fuxi-panic-test=1 panics at the start of sheng_boot_watchdog_policy, before the hwdt arms, to prove the path.
+volatile int32_t fuxi_panic_fb_state[4];   // [0] 1 armed+SDAM, 2 armed no SDAM, -1 off; [1] fired; [2] Gunyah rc; [3] SDAM rc
+#if DEVELOPMENT || DEBUG
+extern void delay(int usec);
+extern int qcom_reset_request(int mode);
+extern void (*PE_arm_debug_panic_hook)(const char *str);   // pexpert.h, DEVELOPMENT || DEBUG
+static void (*fuxi_panic_prev_hook)(const char *);
+static unsigned fuxi_panic_fb_secs;
+static volatile int fuxi_panic_fb_fired;
+static struct br_arbiter fuxi_panic_arb;
+static volatile uint32_t *fuxi_panic_obs, *fuxi_panic_chn;
+static void fuxi_panic_fb_hook(const char *str) {
+  if (!__atomic_exchange_n(&fuxi_panic_fb_fired, 1, __ATOMIC_ACQ_REL)) {
+    int sdam = -1;
+    if (fuxi_panic_obs && fuxi_panic_chn) {
+      uint8_t before = 0xff, after = 0xff;
+      for (int tries = 0; tries < 3 && sdam; ++tries)
+        sdam = br_set_bootloader(fuxi_panic_obs, fuxi_panic_chn, &fuxi_panic_arb, 0, &before, &after);
+    }
+    const uint64_t ms = (uint64_t)fuxi_panic_fb_secs * 1000;
+    (void)fuxi_gh_call(FuxiGhControl, FuxiGhDisable, 0);
+    int32_t r = fuxi_gh_call(FuxiGhSetTime, ms, ms);   // bark = bite: no bark interrupt inside the panic
+    if (!r) r = fuxi_gh_call(FuxiGhControl, FuxiGhEnable, 0);
+    if (!r) (void)fuxi_gh_call(FuxiGhPing, 0, 0);
+    fuxi_panic_fb_state[1] = 1; fuxi_panic_fb_state[2] = r; fuxi_panic_fb_state[3] = sdam;
+    printf("\nfuxi panic-fb: SDAM bootloader rc %d, Gunyah bite in %u s rc %d\n", sdam, fuxi_panic_fb_secs, r);
+    if (r) {
+      delay(3000000);
+      (void)qcom_reset_request(0);
+    }
+  }
+  if (fuxi_panic_prev_hook) fuxi_panic_prev_hook(str);
+}
+#endif
+void fuxi_panic_fb_install(void);
+void fuxi_panic_fb_install(void) {
+  static int done;
+  if (done) return;
+  done = 1;
+#if DEVELOPMENT || DEBUG
+  unsigned secs = 10;
+  (void)PE_parse_boot_argn("fuxi-panic-fb", &secs, sizeof(secs));
+  if (!secs) { fuxi_panic_fb_state[0] = -1; printf("fuxi panic-fb: off\n"); return; }
+  if (secs < 5) secs = 5;
+  if (secs > 32) secs = 32;
+  fuxi_panic_fb_secs = secs;
+  bzero(&fuxi_panic_arb, sizeof(fuxi_panic_arb));
+  fuxi_panic_arb.core = (volatile uint32_t *)ml_io_map(0xc400000, 0x3000);
+  fuxi_panic_arb.cnfg = (volatile uint32_t *)ml_io_map(0xc42d000, 0x4000);
+  struct br_found f;
+  bzero(&f, sizeof(f));
+  if (fuxi_panic_arb.core && fuxi_panic_arb.cnfg && !br_find(&fuxi_panic_arb, &f) && f.owner == 0) {
+    unsigned off = BR_OBS_APID_STRIDE * (unsigned)f.apid;
+    vm_offset_t obs_page = ml_io_map(0xc440000 + (off & ~4095u), 4096);
+    volatile uint32_t *chn = (volatile uint32_t *)ml_io_map(0xc500000 + BR_CHNL_APID_STRIDE * (unsigned)f.apid, 4096);
+    if (obs_page && chn) {
+      fuxi_panic_obs = (volatile uint32_t *)(obs_page + (off & 4095u));
+      fuxi_panic_chn = chn;
+    }
+  }
+  fuxi_panic_prev_hook = PE_arm_debug_panic_hook;
+  PE_arm_debug_panic_hook = fuxi_panic_fb_hook;
+  fuxi_panic_fb_state[0] = fuxi_panic_obs ? 1 : 2;
+  printf("fuxi panic-fb: armed, bite %u s after a panic, SDAM %s\n", secs, fuxi_panic_obs ? "mapped" : "NOT mapped");
+#else
+  fuxi_panic_fb_state[0] = -2;
+#endif
+}
