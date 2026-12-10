@@ -1,4 +1,4 @@
-﻿name: probe-abm-virtual
+name: probe-abm-virtual
 # 只读探查（Claude 2026-12-09）：24A446 的 abm-helper 为什么认为是虚拟设备。
 # 只把字符串位置和反汇编片段打到日志里，不上传任何苹果二进制。
 on:
@@ -30,31 +30,34 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           python3 scripts/prepare-fuxi-root-policies.py --os ios-27.0.1-24A446-v57ap --raw-dir "$RUNNER_TEMP/fuxi-raw" --build-tables --keep-dmg
-      - name: firmware path selection (round 21)
+      - name: BootModule after the PT asset lock fails (round 22)
         run: |
           set +e
           M1=/tmp/m1; mkdir -p $M1 /tmp/dsc
           hdiutil attach -nobrowse -readonly -noverify -noautofsck -mountpoint $M1 UniXNU/out/ipsw/24A446/043-69319-711.dmg >/dev/null
           cp $M1/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e* /tmp/dsc/ ; hdiutil detach $M1 >/dev/null
           DSC=/tmp/dsc/dyld_shared_cache_arm64e
-          ipsw dsc symaddr "$DSC" --image libTelephonyCapabilities.dylib 2>/dev/null | grep -E '__ZN12capabilities5radio' | grep -i -E 'firm|path|mav|ibis|vendor|product|chip|baseband' | grep -v -E 'stub|block' | cut -c1-160 | head -40 | tee /tmp/rad.txt
-          for N in 24personalizedFirmwarePathEv; do
-            A=$(grep -E "$N" /tmp/rad.txt | grep -o -E '^0x[0-9a-f]+' | head -1)
-            echo "=== disass $N @ $A"; [ -n "$A" ] && ipsw dsc disass "$DSC" --vaddr $A --count 140 --demangle 2>&1 | sed -E 's/^ *//' | cut -c1-200 | head -140
+          # strings from the v20 boot: what BootModule does once the MAVBasebandAssets.PT lock fails (6503)
+          for Q in "Failed to get the MobileAsset PT" "triggered by BootModule" "MAVBasebandAssets.PT" "Get firmware update data" "Firmware dead" "PT requested" "waiting for PT" "MobileAsset PT"; do
+            echo "##### str: $Q"
+            ipsw dsc str "$DSC" "$Q" 2>&1 | cut -c1-220 | head -8 | tee /tmp/s.txt
           done
-          for S in 0x1cd3d769c 0x1cd3d7611; do
-            echo "=== xref $S"; ipsw dsc xref "$DSC" $S --image libTelephonyCapabilities.dylib 2>&1 | grep -v -E '^\s+•' | head -6 | tee /tmp/x.txt
-            FN=$(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v $S | head -1)
-            [ -n "$FN" ] && ipsw dsc disass "$DSC" --vaddr $FN --count 120 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|b\.|cmp' | cut -c1-200 | head -90
+          ipsw dsc str "$DSC" "Failed to get the MobileAsset PT" 2>/dev/null | head -3 > /tmp/pt.txt
+          ipsw dsc str "$DSC" "MobileAsset PT" 2>/dev/null | head -6 >> /tmp/pt.txt
+          sort -u /tmp/pt.txt | while read -r line; do
+            A=$(echo "$line" | grep -o -E '0x[0-9a-f]{9,}' | head -1)
+            IMG=$(echo "$line" | grep -o -E '[A-Za-z0-9_.+-]+\.dylib|/[^ ]*/[A-Za-z0-9_.-]+' | head -1); IMG=$(basename "$IMG" 2>/dev/null)
+            [ -z "$A" ] && continue
+            echo "##### xref $A ($IMG) <- $line"
+            ipsw dsc xref "$DSC" $A ${IMG:+--image "$IMG"} 2>&1 | grep -v -E '^\s+•' | head -8 | tee /tmp/x.txt
+            for FN in $(grep -o -E '0x[0-9a-f]{9,}' /tmp/x.txt | grep -v $A | sort -u | head -3); do
+              echo "=== function containing $FN"
+              ipsw dsc a2s "$DSC" $FN 2>&1 | head -3
+              ipsw dsc disass "$DSC" --vaddr $FN --count 160 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|blr|adr|; "|ret|cbz|cbnz|tbz|tbnz|b\.(eq|ne)' | cut -c1-220 | head -110
+            done
           done
-          echo "=== Baseband/ strings in libTelephonyCapabilities"
-          ipsw dsc str "$DSC" "standalone/firmware/Baseband" 2>&1 | cut -c1-200 | head -20
-          echo "=== xref Not Found in libBasebandManager"
-          ipsw dsc xref "$DSC" 0x2bf988249 --image libBasebandManager.dylib 2>&1 | grep -v -E '^\s+•' | head -6 | tee /tmp/y.txt
-          FN=$(grep -o -E '0x[0-9a-f]{9,}' /tmp/y.txt | grep -v 0x2bf988249 | head -1)
-          [ -n "$FN" ] && ipsw dsc disass "$DSC" --vaddr $FN --count 200 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|tbz|tbnz' | cut -c1-200 | head -120
-          echo "=== Firmware path is not a directory (DAL)"
-          ipsw dsc xref "$DSC" 0x2bfbf806c --image libBasebandManagerDAL.dylib 2>&1 | grep -v -E '^\s+•' | head -6 | tee /tmp/z.txt
-          FN=$(grep -o -E '0x[0-9a-f]{9,}' /tmp/z.txt | grep -v 0x2bfbf806c | head -1)
-          [ -n "$FN" ] && ipsw dsc disass "$DSC" --vaddr $FN --count 200 --demangle 2>&1 | sed -E 's/^ *//' | grep -E 'bl\s|adr|; "|ret|cbz|cbnz|tbz|tbnz' | cut -c1-200 | head -120
+          echo "##### BootModule symbols"
+          for I in libBasebandManager.dylib libBasebandManagerDAL.dylib; do
+            ipsw dsc symaddr "$DSC" --image $I 2>/dev/null | grep -i -E 'BootModule|MobileAsset|PersonalizationTable|PTAsset|lockAsset|AssetPT' | grep -v -E 'stub' | cut -c1-200 | head -40
+          done
           echo done
