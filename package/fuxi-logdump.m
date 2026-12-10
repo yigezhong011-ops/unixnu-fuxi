@@ -227,6 +227,24 @@ int main(void)
             printf("FXLOG FuxiRadio model %u %u %u product %d radio %d vendor %d (lib %d fns %d%d%d%d)\n", m.a, m.b, m.c,
                    getProduct ? getProduct() : -1, getRadio ? getRadio() : -1, getVendor ? getVendor() : -1, tu != NULL,
                    getModel != NULL, getProduct != NULL, getRadio != NULL, getVendor != NULL);
+            // 12-10 d4: product 0 on d3. GetHardwareModel returns a pointer to the parsed 12-byte model info; print its bytes, the
+            // hardware config, and the MobileGestalt answers the HardwareModel block may branch on (virtual device / model string).
+            if (getModel) {
+                const uint8_t *info = (const uint8_t *)(uintptr_t)(((uint64_t)m.b << 32) | m.a);
+                printf("FXLOG FuxiRadio info %p:", info);
+                for (int i = 0; info && i < 12; ++i) printf(" %02x", info[i]);
+                printf("\n");
+            }
+            int (*getConfig)(void) = tu ? (int (*)(void))dlsym(tu, "TelephonyRadiosGetHardwareConfig") : NULL;
+            printf("FXLOG FuxiRadio config %d\n", getConfig ? getConfig() : -1);
+            void *mg2 = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW);
+            CFTypeRef (*copyAnswer2)(CFStringRef) = mg2 ? (CFTypeRef (*)(CFStringRef))dlsym(mg2, "MGCopyAnswer") : NULL;
+            for (NSString *key in @[@"IsVirtualDevice", @"IsSimulator", @"HWModelStr", @"HardwarePlatform", @"BoardId", @"ChipID",
+                                    @"ProductType", @"DeviceClassNumber", @"HasBaseband", @"BasebandChipId", @"ReleaseType"]) {
+                CFTypeRef v = copyAnswer2 ? copyAnswer2((__bridge CFStringRef)key) : NULL;
+                printf("FXLOG FuxiRadio mg %s = %s\n", key.UTF8String, v ? [[(__bridge id)v description] UTF8String] : "(null)");
+                if (v) CFRelease(v);
+            }
             fflush(stdout);
         }
         if (!forPid || !resume || !formatted) {sleep(3600); return 1;}
