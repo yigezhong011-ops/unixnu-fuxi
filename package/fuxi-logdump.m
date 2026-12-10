@@ -220,7 +220,13 @@ int main(void)
                                strstr(text, "activation") || strstr(text, "Activation") || strstr(text, "xpc") || strstr(text, "mach") ||
                                strstr(text, "JSCodeExecution") || strstr(text, "PresenterError") || strstr(text, "LoginAndUpdateAccount") ||
                                strstr(text, "Absinthe") || strstr(text, "AppleAccount");
-            const bool noise = strstr(text, "PERF: [") || strstr(text, "MediaSafetyNet");
+            // claude 12-10: xpc connection churn filled the console during CommCenter start (v19: 1595 lines/s dropped)
+            const bool noise = strstr(text, "PERF: [") || strstr(text, "MediaSafetyNet") || strstr(text, "activating connection:") ||
+                               strstr(text, "invalidated because the current process cancelled");
+            // claude 12-10: any baseband-manager line about boot, modem or firmware goes first (the boot.mod path printed nothing in v19)
+            const bool bbProc = !strcmp(name, "CommCenter") || !strcmp(name, "abm-helper") || !strcmp(name, "CommCenterRootHelper");
+            const bool bbWord = bbProc && (strstr(text, "oot") || strstr(text, "odem") || strstr(text, "irmware") || strstr(text, "BBU") ||
+                                           strstr(text, "ransport") || strstr(text, "aseband"));
             // claude 12-09: the baseband manager's boot path (BootModule boot_sync / handleTransportIsReady, bootstrap stages) first, so a
             // burst at CommCenter start no longer pushes those lines off the console.
             const bool bb = strstr(text, "Baseband state") || strstr(text, "Faking bootup") || strstr(text, "Fake Boot") ||
@@ -231,7 +237,7 @@ int main(void)
                    strstr(text, "firmware in") || strstr(text, "FW base path") || strstr(text, "Booting modem") || strstr(text, "BBUpdater") ||
                    strstr(text, "Firmware Path") || strstr(text, "personalized");
             if (noise) {free(text); return true;}
-            if (bb || (netfp && windowLines < 35) || windowLines < 20 || (important && windowLines < 45)) {
+            if (bb || bbWord || (netfp && windowLines < 35) || windowLines < 20 || (important && windowLines < 45)) {
                 ++windowLines;
                 printf("FXLOG %9.3f %s[%d] %.600s\n", at, name, entry->pid, text);
             } else ++dropped;
