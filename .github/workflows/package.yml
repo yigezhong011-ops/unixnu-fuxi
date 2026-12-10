@@ -222,6 +222,7 @@ jobs:
             --bluetooth \
             --qca-bluetooth drivers/QcaBluetooth \
             --os-bt-dir "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-bt" \
+            --appleid \
             "${extra[@]}"
       - name: check rust metal bridge output
         id: bridge-output

@@ -237,6 +237,13 @@ first_lba = 3110976
 last_lba = 61850618
 lba_bytes = 4096
 
+[adt.root.string]
+"serial-number" = "HPXHP9DMWR"
+"mlb-serial-number" = "HPX244600QXFUXI17"
+"model-number" = "MG6X4"
+"region-info" = "CH/A"
+"regulatory-model-number" = "A3521"
+
 [adt.chosen.u32]
 # SM8550 has no Apple CTRR.
 kernel-ctrr-to-be-enabled = 0
