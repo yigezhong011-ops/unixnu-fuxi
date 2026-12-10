@@ -1729,13 +1729,14 @@ static IOReturn bb_open(IOService *service, task_t task, void *security, UInt32 
  * sends interest message 0xe3ff8100 with a 24-byte {abpErrorType, pad, arg1 = stage, arg2} when it changes.
  * libTelephonyBasebandDynamic treats bootstage < 2 as "baseband down", and BootModule's Fake Boot path waits for bootstage 2.
  * Our services are published only once the modem's QRTR is up (coachz_baseband_configure), so the modem is in AMSS from the start:
- * bootstage is 2 at start(), and after ABM opens the control client the ready event goes out at 1, 3 and 5 s (ABM registers its
+ * bootstage is 2 at start(), and after ABM opens the control client the ready event goes out at 1, 3, 8 and 15 s (12-11, after Antigravity: a late interest registration must not miss it; ABM registers its
  * interest notification after the open). */
 static const uint32_t kBbMsgCtrlEvent = 0xe3ff8100u;
 struct bb_abp_event { uint32_t error_type; uint32_t pad; uint64_t arg1; uint64_t arg2; };
 static IOService *bb_ctrl_service;
 static thread_call_t bb_ctrl_ready_call;
 static uint32_t bb_ctrl_ready_left, bb_ctrl_ready_sent;
+static const uint32_t bb_ctrl_ready_gap_ms[] = {2000, 5000, 7000};   // after the first at 1 s: 3, 8, 15 s
 static void bb_ctrl_ready(thread_call_param_t, thread_call_param_t)
 {
   IOService *service = bb_ctrl_service;
@@ -1745,8 +1746,10 @@ static void bb_ctrl_ready(thread_call_param_t, thread_call_param_t)
   bb_ctrl_ready_sent++;
   printf("COACHZ baseband: PCIControl ready event %u (bootstage 2, message 0x%x) -> 0x%x\n", bb_ctrl_ready_sent, kBbMsgCtrlEvent, r);
   if (bb_ctrl_ready_left && --bb_ctrl_ready_left && bb_ctrl_ready_call) {
+    const uint32_t n = sizeof bb_ctrl_ready_gap_ms / sizeof bb_ctrl_ready_gap_ms[0];
+    const uint32_t i = n - bb_ctrl_ready_left < n ? n - bb_ctrl_ready_left : n - 1;   // left 3 -> 0, 2 -> 1, 1 -> 2
     uint64_t deadline;
-    clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+    clock_interval_to_deadline(bb_ctrl_ready_gap_ms[i], kMillisecondScale, &deadline);
     thread_call_enter_delayed(bb_ctrl_ready_call, deadline);
   }
 }
@@ -1773,7 +1776,7 @@ public:
     bb_note_open("AppleBasebandPCIControl", type, &seen);
     const IOReturn r = bb_open<AppleBasebandPCIControlUserClient>(this, t, s, type, p, out);
     if (r == kIOReturnSuccess && bb_ctrl_ready_call) {
-      bb_ctrl_ready_left = 3;
+      bb_ctrl_ready_left = 4;
       uint64_t deadline;
       clock_interval_to_deadline(1000, kMillisecondScale, &deadline);
       thread_call_enter_delayed(bb_ctrl_ready_call, deadline);

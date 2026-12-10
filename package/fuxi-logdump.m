@@ -173,7 +173,9 @@ static bool wanted(const char *path)
 static bool urgent(const char *text)
 {
     static const char *const words[] = {"rror", "ail", "fault", "ault", "denied", "Denied", "nvalid", "nable to", "annot",
-                                        "imeout", "imed out", "rejected", "not allowed", "unsupported", "nsupported", "-1"};
+                                        "imeout", "imed out", "rejected", "not allowed", "unsupported", "nsupported", "-1",
+                                        // 12-11: baseband bring-up lines, kept whatever the rate (cc3 lost them at CommCenter start)
+                                        "Fuxi", "Faking", "Fake Boot", "boot state", "bootstage", "Listening for PCI", "boot.mod"};
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i) if (strstr(text, words[i])) return true;
     return false;
 }
@@ -251,7 +253,7 @@ int main(void)
         // CommCenter's home; its os_log text never reaches this stream. Print the file at 30 s and 90 s, then remove it.
         for (int round = 0; round < 2; ++round) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (round ? 90 : 30) * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                const char *path = "/private/var/wireless/fuxi-fakeboot.txt";
+                const char *path = "/private/var/wireless/Library/Logs/fuxi-fakeboot.txt";
                 FILE *f = fopen(path, "r");
                 char line[256];
                 int n = 0;

@@ -4,7 +4,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 2467b24..a7f393b 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -2044,6 +2044,55 @@ grade:
+@@ -2044,6 +2044,61 @@ grade:
  	}
  #endif
  
@@ -48,6 +48,12 @@ index 2467b24..a7f393b 100644
 +						size_t nlen = strlen(fpath);
 +						if ((nlen > 22 && strcmp(fpath + nlen - 22, "/AppStore.app/AppStore") == 0) ||
 +						    (nlen > 28 && strcmp(fpath + nlen - 28, "/Preferences.app/Preferences") == 0)) {
++							imgp->ip_fuxi_compat = "/usr/lib/libFuxiAppleID.dylib";
++						}
++					}
++					if (imgp->ip_fuxi_compat == NULL) {   /* baseband Fake Boot also runs in abm-helper (hakios inject_bb26) */
++						size_t nlen = strlen(fpath);
++						if (nlen > 11 && strcmp(fpath + nlen - 11, "/abm-helper") == 0) {
 +							imgp->ip_fuxi_compat = "/usr/lib/libFuxiAppleID.dylib";
 +						}
 +					}
