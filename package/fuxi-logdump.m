@@ -78,6 +78,47 @@ static int basebandPrivateLogging(void)
     }
     return written;
 }
+// claude 12-10: ABM keeps its own logs under /private/var/wireless/Library/Logs (dumpState wrote abm.workspace there). BootModule's
+// state lines never reached the unified-log stream, so list that tree and print the lines of its text files that speak of the boot
+// path. Serial console only (local); with fuxi-modem=N only.
+static void abmFileLogs(const char *when)
+{
+    char args[1024] = {0};
+    size_t size = sizeof args - 1;
+    if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0) return;
+    const char *at = strstr(args, "fuxi-modem=");
+    if (!at || at[11] == '0') return;
+    @autoreleasepool {
+        NSString *root = @"/private/var/wireless/Library/Logs";
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSDirectoryEnumerator *e = [fm enumeratorAtPath:root];
+        unsigned files = 0, printed = 0;
+        NSString *rel;
+        while ((rel = [e nextObject]) && files < 400) {
+            NSString *path = [root stringByAppendingPathComponent:rel];
+            NSDictionary *attr = [e fileAttributes];
+            if (![attr[NSFileType] isEqual:NSFileTypeRegular]) continue;
+            ++files;
+            const unsigned long long bytes = [attr fileSize];
+            printf("FXABM %s file %s %llu\n", when, rel.UTF8String, bytes);
+            NSString *ext = rel.pathExtension.lowercaseString;
+            if (bytes == 0 || bytes > (8u << 20) || !([ext isEqual:@"log"] || [ext isEqual:@"txt"] || [ext isEqual:@""])) continue;
+            NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+            if (!text) continue;
+            for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+                if (printed >= 400) break;
+                const char *c = line.UTF8String;
+                if (!c) continue;
+                if (strstr(c, "oot") || strstr(c, "ransport") || strstr(c, "state") || strstr(c, "State") || strstr(c, "irmware") ||
+                    strstr(c, "odem") || strstr(c, "PCI") || strstr(c, "fail") || strstr(c, "Fail")) {
+                    printf("FXABM %s %.40s: %.300s\n", when, rel.lastPathComponent.UTF8String, c);
+                    ++printed;
+                }
+            }
+        }
+        printf("FXABM %s done: %u files, %u lines\n", when, files, printed);
+    }
+}
 static char gProcesses[64][48];
 static unsigned gProcessCount;
 static FILE *gFile;
@@ -251,6 +292,8 @@ int main(void)
         printf("FXLOG stream %s\n", stream ? "open" : "failed");
         if (!stream) {sleep(3600); return 1;}
         resume(stream);
+        sleep(40); abmFileLogs("t40");   // claude 12-10
+        sleep(60); abmFileLogs("t100");
         for (;;) {
             sleep(60);
             printf("FXLOG status: seen %u kept %u layout %u/%u file %zu bytes\n", seen, kept, layoutA, layoutB, gFileBytes);
