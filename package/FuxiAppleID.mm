@@ -12,6 +12,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
+#include <dlfcn.h>
+#include <stdio.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <os/lock.h>
@@ -781,5 +783,26 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
         os_log(gLog, "FuxiAppleID: loaded in %{public}s roles=0x%x", prog, gRoles);
         fuxi_install_hooks();
         _dyld_register_func_for_add_image(fuxi_image_added);
+    }
+    // Claude 12-10 (baseband, log only): which radio / vendor libTelephonyUtilDynamic derives from the MobileGestalt model.
+    // iOS 27 ABM never starts the Qualcomm boot; the product->radio->vendor tables suggest the newest models map to vendor 3.
+    // Read-only calls, once, from mobileactivationd and akd (already injected); CommCenter itself is not touched.
+    if (!strcmp(prog, "mobileactivationd") || !strcmp(prog, "akd")) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            void *h = dlopen("/usr/lib/libTelephonyUtilDynamic.dylib", RTLD_NOW | RTLD_NOLOAD);
+            if (!h) h = dlopen("/usr/lib/libTelephonyUtilDynamic.dylib", RTLD_NOW);
+            struct HwModel { uint32_t a, b, c; };
+            typedef HwModel (*GetModelFn)(void);
+            typedef int (*GetIntFn)(void);
+            GetModelFn getModel = h ? (GetModelFn)dlsym(h, "TelephonyCapabilitiesGetHardwareModel") : NULL;
+            GetIntFn getRadio = h ? (GetIntFn)dlsym(h, "TelephonyRadiosGetRadio") : NULL;
+            GetIntFn getVendor = h ? (GetIntFn)dlsym(h, "TelephonyRadiosGetVendor") : NULL;
+            GetIntFn getProduct = h ? (GetIntFn)dlsym(h, "TelephonyRadiosGetProduct") : NULL;
+            HwModel m = getModel ? getModel() : HwModel{0xffffffffu, 0xffffffffu, 0xffffffffu};
+            int radio = getRadio ? getRadio() : -1, vendor = getVendor ? getVendor() : -1, product = getProduct ? getProduct() : -1;
+            os_log_error(gLog, "FuxiRadio: %{public}s model %u %u %u product %d radio %d vendor %d (lib %p fns %d%d%d%d)", prog,
+                         m.a, m.b, m.c, product, radio, vendor, h, getModel != NULL, getProduct != NULL, getRadio != NULL, getVendor != NULL);
+            fprintf(stderr, "FuxiRadio: %s model %u %u %u product %d radio %d vendor %d\n", prog, m.a, m.b, m.c, product, radio, vendor);
+        });
     }
 }
