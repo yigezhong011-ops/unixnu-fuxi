@@ -214,6 +214,21 @@ int main(void)
                 if (v) CFRelease(v);
             }
         }
+        {   // Claude 12-10 (baseband): which product / radio / vendor libTelephonyUtilDynamic derives from the MobileGestalt model.
+            // Read-only. The same lines from libFuxiAppleID.dylib never reached the console (its os_log format strings are outside
+            // the shared cache, so formatted() drops them); this daemon prints to stdout, which launchd hands to /dev/console.
+            void *tu = dlopen("/usr/lib/libTelephonyUtilDynamic.dylib", RTLD_NOW);
+            struct HwModel { uint32_t a, b, c; };
+            struct HwModel (*getModel)(void) = tu ? (struct HwModel (*)(void))dlsym(tu, "TelephonyCapabilitiesGetHardwareModel") : NULL;
+            int (*getProduct)(void) = tu ? (int (*)(void))dlsym(tu, "TelephonyRadiosGetProduct") : NULL;
+            int (*getRadio)(void) = tu ? (int (*)(void))dlsym(tu, "TelephonyRadiosGetRadio") : NULL;
+            int (*getVendor)(void) = tu ? (int (*)(void))dlsym(tu, "TelephonyRadiosGetVendor") : NULL;
+            struct HwModel m = getModel ? getModel() : (struct HwModel){0xffffffffu, 0xffffffffu, 0xffffffffu};
+            printf("FXLOG FuxiRadio model %u %u %u product %d radio %d vendor %d (lib %d fns %d%d%d%d)\n", m.a, m.b, m.c,
+                   getProduct ? getProduct() : -1, getRadio ? getRadio() : -1, getVendor ? getVendor() : -1, tu != NULL,
+                   getModel != NULL, getProduct != NULL, getRadio != NULL, getVendor != NULL);
+            fflush(stdout);
+        }
         if (!forPid || !resume || !formatted) {sleep(3600); return 1;}
         static double windowStart;
         static unsigned windowLines, dropped, layoutA, layoutB, seen, kept;
