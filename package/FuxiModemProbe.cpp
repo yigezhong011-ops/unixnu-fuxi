@@ -1676,34 +1676,22 @@ int stepQmpLoadState()
     return 0;
 }
 
-/* 12-11: the AP's side of the IPA, as far as the modem can see it before the handshake (Linux drivers/net/ipa).
- * cc29/cc30: a well-formed INIT_MODEM_DRIVER (0x21) was never answered, the modem's ipa SMP2P entry stayed 0, and the
- * modem hit its watchdog a few seconds after it registered. Mainline powers the IPA without a power domain
- * (sm8550.dtsi ipa@3f40000 has none): the interconnects and the IPA clock (voteIpaClock), then the AOSS message
- * "{ class: bcm, res: ipa_pc, val: 1 }" (ipa_power.c, ipa_power_retention), before any register is read.
- * This step sends that message, reads three registers (ipa_reg-v5.5.c SHARED_MEM_SIZE 0x5c, COMP_CFG 0x48; gsi.c
- * GSI_STATUS at EE0 0x1f000 of the gsi window), and, only when SHARED_MEM_SIZE reads sane, writes the canaries
- * before each region that has them (ipa_mem.c ipa_mem_setup: canary words just below the region's offset,
- * IPA_MEM_CANARY_VAL 0xdeadbeef; offsets and counts from ipa_data-v5.5.c). sheng-ipa-hw=1 turns it on. */
+/* 12-11: the AP's side of the IPA local memory, as Linux leaves it before the modem's handshake (drivers/net/ipa).
+ * cc29/cc30: a well-formed INIT_MODEM_DRIVER (0x21) was never answered and the modem hit its watchdog a few seconds
+ * after it registered. Mainline reads the IPA right after its clock and interconnects (no power domain on
+ * sm8550.dtsi ipa@3f40000); the AOSS ipa_pc message is sent only once the IPA's microcontroller reports
+ * INIT_COMPLETED (ipa_uc.c, ipa_uc_response_hdlr), so it is not sent here.
+ *   ipa_mem_config: SHARED_MEM_SIZE (ipa_reg-v5.5.c 0x5c: MEM_SIZE 15:0, MEM_BADDR 31:16, units of 8 bytes), then
+ *     two 0xdeadbeef canaries just below every region whose canary_count is 2 (ipa_data-v5.5.c, all 15 of them).
+ *   ipa_mem_setup: the modem and AP header tables (HDR_INIT_LOCAL over MODEM_HEADER + AP_HEADER), MODEM_PROC_CTX,
+ *     AP_PROC_CTX and MODEM zeroed -- mainline does it with IPA immediate commands, this side has no command channel
+ *     and writes the zeros itself -- and LOCAL_PKT_PROC_CNTXT (0x478, IPA_BASE_ADDR 17:0) = mem_offset + MODEM_PROC_CTX.
+ * Also printed: COMP_CFG (0x48) and GSI_STATUS (gsi_reg-v5.0.c 0x25000 + 0x12000 * EE, EE 0). sheng-ipa-hw=1. */
 int stepIpaHw()
 {
     uint32_t want = 0;
     if (!PE_parse_boot_argn("sheng-ipa-hw", &want, sizeof want) || !want) return 0;
-    printf("FUXI_MODEM: step: the ipa's power and registers\n");
-    if (gOwner.qmp.state != QcomQmpOpen || qcom_qmp_send(&gOwner.qmp, "{class: bcm, res: ipa_pc, val: 1}") != QcomQmpSending) {
-        printf("FUXI_MODEM: the ipa_pc message did not go in (state %d)\n", gOwner.qmp.state);
-        return -60;
-    }
-    uint64_t deadline = 0;
-    clock_interval_to_deadline(1000, kMillisecondScale, &deadline);
-    while (gOwner.qmp.state == QcomQmpSending && mach_absolute_time() < deadline)
-        serviceEvents(waitEvents(10) | kEvAop);
-    if (gOwner.qmp.state != QcomQmpOpen) {
-        printf("FUXI_MODEM: the always-on processor did not take ipa_pc (state %d)\n", gOwner.qmp.state);
-        qcom_qmp_abandon(&gOwner.qmp);
-        return -60;
-    }
-    printf("FUXI_MODEM: the always-on processor answered ipa_pc with %u\n", gOwner.qmp.ram[gOwner.qmp.box / 4]);
+    printf("FUXI_MODEM: step: the ipa's local memory\n");
     Window reg = {}, gsi = {}, shared = {};
     if (!mapWindow(reg, 0x03f40000ULL, 0x10000ULL) || !mapWindow(gsi, 0x03e04000ULL, 0xfc000ULL) ||
         !mapWindow(shared, 0x03f50000ULL, 0x5000ULL)) {
@@ -1714,23 +1702,32 @@ int stepIpaHw()
     /* Printed one at a time, so the last line names the read that stalls if one does. */
     printf("FUXI_MODEM: the ipa reads SHARED_MEM_SIZE\n");
     const uint32_t smem = rd(reg, 0x5c);
-    printf("FUXI_MODEM: the ipa SHARED_MEM_SIZE is %08x (offset %u, size %u)\n", smem, 8u * (smem >> 16), 8u * (smem & 0xffffu));
+    const uint32_t mem_offset = 8u * (smem >> 16), mem_size = 8u * (smem & 0xffffu);
+    printf("FUXI_MODEM: the ipa SHARED_MEM_SIZE is %08x (offset %u, size %u)\n", smem, mem_offset, mem_size);
     printf("FUXI_MODEM: the ipa COMP_CFG is %08x\n", rd(reg, 0x48));
-    printf("FUXI_MODEM: the gsi GSI_STATUS is %08x\n", rd(gsi, 0x1f000));
-    const uint32_t mem_offset = 8u * (smem >> 16);
-    if (smem != 0 && smem != 0xffffffffu && mem_offset + 0x4fe8u <= 0x5000u) {
-        static const uint16_t canaried[] = {0x1288, 0x1308, 0x1388, 0x1408, 0x1488, 0x1528, 0x15c8, 0x1668,
-                                            0x1708, 0x1b40, 0x2868, 0x3898};
-        for (uint16_t at : canaried) {
-            wr(shared, mem_offset + at - 4u, 0xdeadbeefu);
-            wr(shared, mem_offset + at - 8u, 0xdeadbeefu);
-        }
-        __asm__ volatile("dsb sy" ::: "memory");
-        printf("FUXI_MODEM: the ipa canaries are written at offset %u (%u regions)\n", mem_offset,
-               static_cast<unsigned>(sizeof canaried / sizeof canaried[0]));
-    } else {
-        printf("FUXI_MODEM: the ipa shared memory is left alone: SHARED_MEM_SIZE does not read sane\n");
+    printf("FUXI_MODEM: the gsi GSI_STATUS is %08x\n", rd(gsi, 0x25000));
+    if (smem == 0 || smem == 0xffffffffu || mem_offset + 0x4fe8u > 0x5000u) {
+        printf("FUXI_MODEM: the ipa local memory is left alone: SHARED_MEM_SIZE does not read sane\n");
+        unmapWindow(reg); unmapWindow(gsi); unmapWindow(shared);
+        return -5;
     }
+    /* ipa_mem_setup's zeroing: {offset, bytes}. HDR_INIT_LOCAL covers MODEM_HEADER and AP_HEADER together. */
+    static const uint16_t zeroed[][2] = {{0x1708, 0x0240 + 0x01e0}, {0x1b40, 0x0b20}, {0x2660, 0x0200}, {0x3898, 0x0d48}};
+    for (const auto &z : zeroed)
+        for (uint32_t at = 0; at < z[1]; at += 4) wr(shared, mem_offset + z[0] + at, 0);
+    /* ipa_mem_config's canaries: every canary_count 2 region of ipa_data-v5.5.c. */
+    static const uint16_t canaried[] = {0x1288, 0x1308, 0x1388, 0x1408, 0x1488, 0x1528, 0x15c8, 0x1668, 0x1708,
+                                        0x1b40, 0x2868, 0x29b8, 0x2cd0, 0x3898, 0x4ee8};
+    for (uint16_t at : canaried) {
+        wr(shared, mem_offset + at - 4u, 0xdeadbeefu);
+        wr(shared, mem_offset + at - 8u, 0xdeadbeefu);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    wr(reg, 0x478, (mem_offset + 0x1b40u) & 0x3ffffu);
+    __asm__ volatile("dsb sy" ::: "memory");
+    printf("FUXI_MODEM: the ipa local memory is set up at offset %u: 4 regions zeroed, %u canary pairs, "
+           "LOCAL_PKT_PROC_CNTXT %08x\n", mem_offset, static_cast<unsigned>(sizeof canaried / sizeof canaried[0]),
+           rd(reg, 0x478));
     unmapWindow(reg); unmapWindow(gsi); unmapWindow(shared);
     return 0;
 }
