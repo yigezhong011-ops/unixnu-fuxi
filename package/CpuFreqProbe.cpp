@@ -712,8 +712,8 @@ bool boostAdmitted(unsigned d, uint64_t nowNs, uint32_t stateKHz, uint32_t voted
 }
 
 // Monotonic active thermal cap (% of non-turbo max) tuned for compact handheld thermal comfort (fuxi):
-// 100% below 70 C (unless over_any -> 75%), linearly ramping 100% -> 55% across 70..85 C and clamped to 50% at >= 85 C.
-int32_t gComfortStartMc = 70000;  // fuxi: cpufreq-comfort=<C> (>= 50) moves the ramp start; 1 = 70 C, 0 = off
+// 100% below 80 C (unless over_any -> 75%), linearly ramping 100% -> 55% across 80..95 C and clamped to 50% at >= 95 C.
+int32_t gComfortStartMc = 80000;  // fuxi: cpufreq-comfort=<C> (>= 50) moves the ramp start; 1 = 80 C, 0 = off
 uint32_t thermalCapPercent(int32_t mc, bool overAny) {
     if (mc == kThermalNone) return 100u;
     if (mc >= gComfortStartMc + 15000) return 50u;
@@ -1297,9 +1297,9 @@ extern "C" void fuxi_cpufreq_wake(void) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
-    // fuxi handheld defaults kept (boost 350 ms, frame 180 ms / 50 %, boost max 75 C); the R12 knobs use upstream defaults
+    // fuxi handheld defaults (boost 750 ms, frame 250 ms / 65 %, comfort 80 C, boost max 85 C); the R12 knobs use upstream defaults
     // (Prime framing floor 100 %, E-shed on, edge-gold-lmh-shed=1, d1 LMh cap 2323.2 MHz).
-    unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 350, frameMs = 180, framePct = 50, primeFramePct = 100, hidBoost = 1;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 750, frameMs = 250, framePct = 65, primeFramePct = 100, hidBoost = 1;
     unsigned boostEn = 1, boostMaxC = 85, boostResumeC = 0, memBcmEn = 1, thermalLegacy = 0, eShedEn = 1, goldShedEn = 1, d2ShedTurbo = 1;
     unsigned comfort = 1;
     PE_parse_boot_argn("cpufreq-comfort", &comfort, sizeof(comfort));
