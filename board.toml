@@ -135,6 +135,9 @@ text_fixups = [
   # unconditional b +0x44 (11000014) so SpringBoard skips Apple Exclave/SIL indicator-name
   # validation instead of raising CASecureIndicatorLayerInvalidName.
   "dyld_shared_cache_arm64e.01,416f058,21020054,11000014",
+  # Claude 12-11 (route A, hakios-m0 doc 1.4): capabilities::abs::shouldBoot() in libTelephonyCapabilities (24A446 VA 0x1cd3b23f0,
+  # file offset 0x4fb23f0 in subcache .19) returns 0 (mov w0,#0; ret), so BootModule::boot_sync takes Apple's "Faking bootup" path.
+  "dyld_shared_cache_arm64e.19,4fb23f0,28f60cf008211f91,00008052c0035fd6",
 ]
 kernel_args = [
   "debug=0x14e",
