@@ -588,7 +588,7 @@ fuxi_stall_diag_tick(unsigned sec)
 		if (w->fx[0]) {
 			printf("[fuxi-ui]   %s[%d] %s\n", kWatchedProcs[i], w->pid, w->fx);
 		}
-		if (w->main_fp && w->main_trap == -47) {
+		if (w->main_fp && (w->main_trap == -47 || w->main_trap == 515 || w->main_trap == 544)) {   // 12-11: also ulock_wait (515) and ulock_wait2 (544), SpringBoard at the Apple logo with CommCenter on
 			fuxi_print_user_stack(kWatchedProcs[i], w->pid, w->main_fp);
 		}
 		if (gSnap.gen > 1 && w->has_hot) {
