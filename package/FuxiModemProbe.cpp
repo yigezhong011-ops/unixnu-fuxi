@@ -1676,6 +1676,65 @@ int stepQmpLoadState()
     return 0;
 }
 
+/* 12-11: the AP's side of the IPA, as far as the modem can see it before the handshake (Linux drivers/net/ipa).
+ * cc29/cc30: a well-formed INIT_MODEM_DRIVER (0x21) was never answered, the modem's ipa SMP2P entry stayed 0, and the
+ * modem hit its watchdog a few seconds after it registered. Mainline powers the IPA without a power domain
+ * (sm8550.dtsi ipa@3f40000 has none): the interconnects and the IPA clock (voteIpaClock), then the AOSS message
+ * "{ class: bcm, res: ipa_pc, val: 1 }" (ipa_power.c, ipa_power_retention), before any register is read.
+ * This step sends that message, reads three registers (ipa_reg-v5.5.c SHARED_MEM_SIZE 0x5c, COMP_CFG 0x48; gsi.c
+ * GSI_STATUS at EE0 0x1f000 of the gsi window), and, only when SHARED_MEM_SIZE reads sane, writes the canaries
+ * before each region that has them (ipa_mem.c ipa_mem_setup: canary words just below the region's offset,
+ * IPA_MEM_CANARY_VAL 0xdeadbeef; offsets and counts from ipa_data-v5.5.c). sheng-ipa-hw=1 turns it on. */
+int stepIpaHw()
+{
+    uint32_t want = 0;
+    if (!PE_parse_boot_argn("sheng-ipa-hw", &want, sizeof want) || !want) return 0;
+    printf("FUXI_MODEM: step: the ipa's power and registers\n");
+    if (gOwner.qmp.state != QcomQmpOpen || qcom_qmp_send(&gOwner.qmp, "{class: bcm, res: ipa_pc, val: 1}") != QcomQmpSending) {
+        printf("FUXI_MODEM: the ipa_pc message did not go in (state %d)\n", gOwner.qmp.state);
+        return -60;
+    }
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(1000, kMillisecondScale, &deadline);
+    while (gOwner.qmp.state == QcomQmpSending && mach_absolute_time() < deadline)
+        serviceEvents(waitEvents(10) | kEvAop);
+    if (gOwner.qmp.state != QcomQmpOpen) {
+        printf("FUXI_MODEM: the always-on processor did not take ipa_pc (state %d)\n", gOwner.qmp.state);
+        qcom_qmp_abandon(&gOwner.qmp);
+        return -60;
+    }
+    printf("FUXI_MODEM: the always-on processor answered ipa_pc with %u\n", gOwner.qmp.ram[gOwner.qmp.box / 4]);
+    Window reg = {}, gsi = {}, shared = {};
+    if (!mapWindow(reg, 0x03f40000ULL, 0x10000ULL) || !mapWindow(gsi, 0x03e04000ULL, 0xfc000ULL) ||
+        !mapWindow(shared, 0x03f50000ULL, 0x5000ULL)) {
+        printf("FUXI_MODEM: the ipa windows did not map\n");
+        unmapWindow(reg); unmapWindow(gsi); unmapWindow(shared);
+        return -12;
+    }
+    /* Printed one at a time, so the last line names the read that stalls if one does. */
+    printf("FUXI_MODEM: the ipa reads SHARED_MEM_SIZE\n");
+    const uint32_t smem = rd(reg, 0x5c);
+    printf("FUXI_MODEM: the ipa SHARED_MEM_SIZE is %08x (offset %u, size %u)\n", smem, 8u * (smem >> 16), 8u * (smem & 0xffffu));
+    printf("FUXI_MODEM: the ipa COMP_CFG is %08x\n", rd(reg, 0x48));
+    printf("FUXI_MODEM: the gsi GSI_STATUS is %08x\n", rd(gsi, 0x1f000));
+    const uint32_t mem_offset = 8u * (smem >> 16);
+    if (smem != 0 && smem != 0xffffffffu && mem_offset + 0x4fe8u <= 0x5000u) {
+        static const uint16_t canaried[] = {0x1288, 0x1308, 0x1388, 0x1408, 0x1488, 0x1528, 0x15c8, 0x1668,
+                                            0x1708, 0x1b40, 0x2868, 0x3898};
+        for (uint16_t at : canaried) {
+            wr(shared, mem_offset + at - 4u, 0xdeadbeefu);
+            wr(shared, mem_offset + at - 8u, 0xdeadbeefu);
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        printf("FUXI_MODEM: the ipa canaries are written at offset %u (%u regions)\n", mem_offset,
+               static_cast<unsigned>(sizeof canaried / sizeof canaried[0]));
+    } else {
+        printf("FUXI_MODEM: the ipa shared memory is left alone: SHARED_MEM_SIZE does not read sane\n");
+    }
+    unmapWindow(reg); unmapWindow(gsi); unmapWindow(shared);
+    return 0;
+}
+
 /* The modem's SMP2P pair: the AP writes the outbound item and reads the modem's inbound one. */
 int stepSmp2p()
 {
@@ -2814,6 +2873,7 @@ void ownerThread(void *, wait_result_t)
     if (rc) goto failed;
     rc = stepQmpLoadState();
     if (rc) goto failed;
+    (void)stepIpaHw();   /* 12-11: sheng-ipa-hw=1 only; a failure leaves the modem path as it was */
     rc = stepPasStart();
     if (rc) goto failed;
     rc = waitReady();
