@@ -302,6 +302,21 @@ static void fuxi_qrtr_new_server(void *context, uint32_t service, uint32_t insta
  *
    The match is upstream's: a lookup whose service is zero matches any service, and a lookup whose instance is
    zero matches any instance (Linux net/qrtr/ns.c, server_match). */
+/* 12-11: fuxi-ipa-host=0 leaves the IPA's host service out (no announcement, no lookup answer). The modem died 15-45 s
+   after it attached to LTE in most CommCenter runs, with only the SFR Init text in SMEM 421 (a watchdog), and this side
+   announces 0x31 and answers its 0x20/0x35 while the IPA itself is never set up (no 0x21 init request). */
+static int fuxi_ipa_host_wanted(void)
+{
+    static int wanted = -1;
+    if (wanted < 0) {
+        extern int PE_parse_boot_argn(const char *, void *, int);
+        uint32_t value = 1;
+        wanted = PE_parse_boot_argn("fuxi-ipa-host", &value, sizeof value) ? (value != 0) : 1;
+        if (!wanted) printf("FUXI_MODEM: the ipa host service is left out (fuxi-ipa-host=0)\n");
+    }
+    return wanted;
+}
+
 static void fuxi_qrtr_lookup(void *context, uint32_t service, uint32_t version_instance, uint32_t node)
 {
     fuxi_modem_link *link = context;
@@ -324,6 +339,7 @@ static void fuxi_qrtr_lookup(void *context, uint32_t service, uint32_t version_i
         if (service && service != ours[i].service) continue;
         if (wanted_instance && wanted_instance != ours[i].instance) continue;
         if (wanted_version && wanted_version != ours[i].version) continue;
+        if (ours[i].service == FUXI_IPA_HOST_SERVICE && !fuxi_ipa_host_wanted()) continue;
         qrtr_send_new_server(&link->qrtr, node, ours[i].service, ours[i].version, ours[i].instance, ours[i].port);
         printf("FUXI_MODEM: the lookup was answered: service 0x%02x version %u instance %u, on port %u, to node %u\n",
                ours[i].service, ours[i].version, ours[i].instance, ours[i].port, node);
@@ -864,7 +880,7 @@ tx_hold_done:;
         }
     }
     /* The IPA's host service, announced the same way: the modem learns of it only from the announcement. */
-    if (link->ready && link->qrtr.remote_node_known) {
+    if (link->ready && link->qrtr.remote_node_known && fuxi_ipa_host_wanted()) {
         if (!link->ipa_host_announced) {
             if (fuxi_announce_ipa_host(link, link->qrtr.remote_node) == 0) link->ipa_host_announced = 1;
         } else if (link->qrtr.hellos > link->ipa_host_hello_at) {
