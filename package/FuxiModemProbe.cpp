@@ -170,6 +170,12 @@ constexpr uint32_t kIpaClockEnable = 0x60000001u;
  * bandwidth: the lowest request there is, and it still opens the path. */
 constexpr const char *kIpaConfigBcm = "CN0";
 constexpr const char *kIpaMemoryBcm = "MC0";
+/* The rest of the "memory" path (interconnect/qcom/sm8550.c: qxm_ipa -> qns_a2noc_snoc -> qnm_aggre2_noc -> gem_noc ->
+   ebi): bcm_sn2 lists qnm_aggre2_noc, bcm_sn0 the snoc, bcm_sh0 the gem_noc; the "config" path also crosses SH0. */
+constexpr const char *kIpaPathBcms[3] = {"SH0", "SN2", "SN0"};
+/* ipa_data-v5.5.c: .core_clock_rate = 120 * 1000 * 1000; ipa_power.c sets that rate before enabling the clock, and
+   clk-rpmh.c clk_rpmh_bcm_set_rate stores rate / unit (the unit is the first word of the BCM's cmd-db aux data). */
+constexpr uint64_t kIpaCoreClockHz = 120000000ull;
 constexpr uint32_t kIpaBcmKeepalive = 0x60004001u;   /* BCM_TCS_CMD(1, 1, 1, 1) */
 /* The IPA window constants are gone with the read: see the note in mode 18. */
 constexpr uint64_t kRscBase = 0x17a20000ull;
@@ -1123,12 +1129,39 @@ int voteIpaClock()
     }
     printf("FUXI_MODEM: the ipa power: clock %s at %#010x, paths %s at %#010x and %s at %#010x\n",
            kIpaClockResource, ipa.address, kIpaConfigBcm, config.address, kIpaMemoryBcm, memory.address);
+    QcomRpmhResource path[3] = {};
+    unsigned path_count = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (qcom_cmd_db_find(copy.bytes, kCmdDbSize, kIpaPathBcms[i], &path[path_count]) == 0) {
+            printf("FUXI_MODEM: the ipa path %s at %#010x\n", kIpaPathBcms[i], path[path_count].address);
+            ++path_count;
+        } else {
+            printf("FUXI_MODEM: the ipa path %s is not in the command database\n", kIpaPathBcms[i]);
+        }
+    }
+    /* The clock's level: rate / unit, as clk-rpmh.c does (and at least 1, at most the 14-bit vote field). */
+    uint32_t ipa_unit = 0;
+    if (ipa.level_count) ipa_unit = ipa.levels[0] | (ipa.level_count > 1 ? (uint32_t)ipa.levels[1] << 16 : 0u);
+    uint32_t ipa_level = ipa_unit ? (uint32_t)(kIpaCoreClockHz / ipa_unit) : 1u;
+    if (ipa_level < 1) ipa_level = 1;
+    if (ipa_level > 0x3fffu) ipa_level = 0x3fffu;
+    const uint32_t ipa_clock_cmd = 0x60000000u | ipa_level;   /* BCM_TCS_CMD(1, 1, 0, level) */
+    printf("FUXI_MODEM: the ipa clock unit is %u, so 120 MHz is level %u (command %#010x)\n", ipa_unit, ipa_level,
+           ipa_clock_cmd);
     /* The reference order is the interconnects first, the clock second (ipa_power.c:100-104), and all three fit in
        one TCS (qcom_rpmh_active_request takes up to four commands). */
-    const uint32_t addresses[3] = {config.address, memory.address, ipa.address};
-    const uint32_t values[3] = {kIpaBcmKeepalive, kIpaBcmKeepalive, kIpaClockEnable};
+    /* Interconnects first (CN0, MC0 and the path BCMs), the clock last; at most four commands per request, so two. */
+    uint32_t all_addresses[6] = {config.address, memory.address}, all_values[6] = {kIpaBcmKeepalive, kIpaBcmKeepalive};
+    unsigned all = 2;
+    for (unsigned i = 0; i < path_count; ++i) { all_addresses[all] = path[i].address; all_values[all++] = kIpaBcmKeepalive; }
+    all_addresses[all] = ipa.address; all_values[all++] = ipa_clock_cmd;
+    (void)kIpaClockEnable;
+    bool done = true;
+    for (unsigned first = 0; first < all; first += 4) {
+    const unsigned n = all - first < 4 ? all - first : 4;
     QcomRpmhWrite writes[16];
-    const unsigned written = qcom_rpmh_active_request(&gOwner.layout, kRscTcs, addresses, values, 3, writes, 16);
+    const unsigned written = qcom_rpmh_active_request(&gOwner.layout, kRscTcs, all_addresses + first, all_values + first, n,
+                                                      writes, 16);
     if (!written) return -4;
     const uint32_t irq_enable = rd(gOwner.rsc_window, kRscTcsOffset) | (1u << kRscTcs);
     wr(gOwner.rsc_window, kRscTcsOffset, irq_enable);
@@ -1138,10 +1171,12 @@ int voteIpaClock()
     clock_interval_to_deadline(100, kMillisecondScale, &deadline);
     while (!(__atomic_load_n(&gOwner.rsc_done, __ATOMIC_ACQUIRE) & (1u << kRscTcs)) && mach_absolute_time() < deadline)
         serviceEvents(waitEvents(20));
-    bool done = (__atomic_load_n(&gOwner.rsc_done, __ATOMIC_ACQUIRE) & (1u << kRscTcs)) != 0;
-    if (!done && (rd(gOwner.rsc_window, kRscTcsOffset + gOwner.layout.irq_status) & (1u << kRscTcs))) done = true;
+    bool part = (__atomic_load_n(&gOwner.rsc_done, __ATOMIC_ACQUIRE) & (1u << kRscTcs)) != 0;
+    if (!part && (rd(gOwner.rsc_window, kRscTcsOffset + gOwner.layout.irq_status) & (1u << kRscTcs))) part = true;
     const unsigned finish = qcom_rpmh_finish(&gOwner.layout, kRscTcs, writes, 16);
     for (unsigned i = 0; i < finish; ++i) wr(gOwner.rsc_window, kRscTcsOffset + writes[i].offset, writes[i].value);
+    if (!part) done = false;
+    }
     gOwner.ipa_clock_voted = done ? 1u : 2u;
     printf("FUXI_MODEM: the ipa power vote %s (interconnects %s and %s, clock %s)\n", done ? "completed" : "did NOT complete", kIpaConfigBcm, kIpaMemoryBcm, kIpaClockResource);
     return done ? 0 : -5;
