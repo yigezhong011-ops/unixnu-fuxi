@@ -517,13 +517,32 @@ static uint32_t bb_stage_txn = 0x5a00u, bb_stage_polls;
 static thread_call_t bb_stage_call;
 static const uint32_t kBbStagePollMs = 1000u, kBbStagePollLimit = 120u;
 static void bb_stage_arm(uint32_t ms);
+/* The interest messages go out from a thread call, never under bb_lock: xigua sends them only after IOLockUnlock(bb_lock),
+   so an IOKit interest handler that calls back into the bridge cannot deadlock on it (Antigravity 12-11 13:01). */
+enum { kBbPostCtrl = 1u, kBbPostAlive = 2u, kBbPostReset = 4u };
+static volatile UInt32 bb_stage_msgs;
+static thread_call_t bb_stage_msg_call;
+static void bb_stage_msg_send(thread_call_param_t, thread_call_param_t)
+{
+  const UInt32 bits = OSBitAndAtomic(0u, &bb_stage_msgs);
+  if ((bits & kBbPostReset) && bb_base_service) bb_base_service->messageClients(kBbMsgResetDetected);
+  if ((bits & kBbPostCtrl) && bb_ctrl_service) {
+    struct bb_stage_event ev = { 0, 0, bb_stage, 0 };
+    bb_ctrl_service->messageClients(kBbMsgCtrlEvent, &ev, sizeof ev);
+  }
+  if ((bits & kBbPostAlive) && bb_base_service) bb_base_service->messageClients(kBbMsgAliveDetected);
+}
+static void bb_stage_post(UInt32 bits)
+{
+  OSBitOrAtomic(bits, &bb_stage_msgs);
+  if (bb_stage_msg_call) thread_call_enter(bb_stage_msg_call);
+}
 static void bb_stage_publish(void)
 {
   if (!bb_ctrl_service) return;
   OSNumber *n = OSNumber::withNumber(uint64_t(bb_stage), 32);
   if (n) { bb_ctrl_service->setProperty("bootstage", n); n->release(); }
-  struct bb_stage_event ev = { 0, 0, bb_stage, 0 };
-  bb_ctrl_service->messageClients(kBbMsgCtrlEvent, &ev, sizeof ev);
+  bb_stage_post(kBbPostCtrl);
 }
 static void bb_stage_set(uint32_t stage)
 {
@@ -532,13 +551,13 @@ static void bb_stage_set(uint32_t stage)
   bb_stage = stage;
   bb_stage_publish();
   printf("COACHZ baseband: bootstage %u -> %u t %u\n", before, stage, bb_now_ms());
-  if (stage == 3 && bb_base_service) bb_base_service->messageClients(kBbMsgAliveDetected);
+  if (stage == 3) bb_stage_post(kBbPostAlive);
 }
 static void bb_reset_detected(void)
 {
   printf("COACHZ baseband: DMS reset requested by the upper layer: bootstage back to 0, reset detected t %u\n", bb_now_ms());
   bb_stage_set(0);
-  if (bb_base_service) bb_base_service->messageClients(kBbMsgResetDetected);
+  bb_stage_post(kBbPostReset);
   bb_stage_polls = 0;
   bb_stage_arm(kBbStagePollMs);
 }
@@ -1847,6 +1866,7 @@ public:
   {
     if (!IOService::start(provider)) return false;
     bb_ctrl_service = this;
+    if (!bb_stage_msg_call) bb_stage_msg_call = thread_call_allocate(bb_stage_msg_send, nullptr);
     bb_stage = 0;
     bb_stage_publish();
     if (!bb_ctrl_ready_call) bb_ctrl_ready_call = thread_call_allocate(bb_ctrl_ready, nullptr);
