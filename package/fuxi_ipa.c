@@ -54,6 +54,16 @@ int fuxi_ipa_map(struct fuxi_ipa_windows *ipa)
            FUXI_IPA_REG_PA, ipa->reg_bytes, FUXI_IPA_GSI_PA, ipa->gsi_bytes,
            FUXI_IPA_FW_PA, ipa->fw_bytes, FUXI_IPA_GSIMEM_PA, ipa->gsi_mem_bytes);
     printf("FUXI_MODEM: the ipa registers are not read: a clock vote alone does not make them answerable\n");
+    /* 12-11: once the IPA's firmware has gone through PAS 15 (sheng-ipa-fw=1) the two regions belong to the secure
+       world, and cc26 showed the AP's read of them wedging the modem's owner thread at this line. Not read then. */
+    {
+        extern int PE_parse_boot_argn(const char *, void *, int);
+        uint32_t loaded = 0;
+        if (PE_parse_boot_argn("sheng-ipa-fw", &loaded, sizeof loaded) && loaded) {
+            printf("FUXI_MODEM: the ipa fw and gsi regions are not read: the secure world holds them\n");
+            return 0;
+        }
+    }
     /* The first words of each region, so a region that is not the IPA's is recognisable from one log. */
     printf("FUXI_MODEM: the ipa fw region starts %08x %08x %08x %08x\n",
            rd(ipa->fw, 0), rd(ipa->fw, 4), rd(ipa->fw, 8), rd(ipa->fw, 12));
