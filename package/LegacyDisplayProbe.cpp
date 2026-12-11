@@ -84,29 +84,35 @@ static IOMemoryMap *usbScreenshotMapping;
 static IOBufferMemoryDescriptor *usbScreenshotBuffer;
 static struct qcom_usb_framebuffer usbScreenshotFb;
 
+// 12-11 (Claude): the USB link moves only 2-3 blocks of 192 B a second, so a full 1080x2400 home screen never arrives.
+// Send a small picture instead: the status bar's right corner (signal, Wi-Fi, battery) at half size on top, and the
+// whole screen at 1/20 size below it, enough to tell the Apple logo from the home screen and read the signal bars.
 static int fuxiUsbScreenshotCapture(void *cookie, uint8_t *rgb, size_t capacity,
                                     uint32_t *width, uint32_t *height) {
     const auto *fb = static_cast<const struct qcom_usb_framebuffer *>(cookie);
     if (!fb || !fb->pixels || !rgb || !width || !height || !fb->width || !fb->height) return 0;
-    const size_t rgbBytes = (size_t)fb->width * (size_t)fb->height * 3u;
-    if (capacity < rgbBytes || fb->stride < fb->width * 4u ||
-        (size_t)fb->height * (size_t)fb->stride > fb->bytes) return 0;
+    if (fb->stride < fb->width * 4u || (size_t)fb->height * (size_t)fb->stride > fb->bytes) return 0;
+    const uint32_t cropW = (fb->width * 3u / 10u) & ~1u, cropH = (fb->width / 10u) & ~1u;   // 324x108 on fuxi
+    const uint32_t outW = cropW / 2u, topH = cropH / 2u;                                    // 162x54
+    const uint32_t thumbW = fb->width / 20u, thumbH = fb->height / 20u;                     // 54x120
+    if (!outW || !topH || !thumbW || !thumbH || thumbW > outW || cropW > fb->width || cropH > fb->height) return 0;
+    const uint32_t outH = topH + thumbH;
+    if (capacity < (size_t)outW * outH * 3u) return 0;
     // When DPU direct scanout is active, copy the live IOSurface into boot memory first.
     native_legacy_direct_snapshot();
-    uint8_t *dst = rgb;
-    for (uint32_t y = 0; y < fb->height; ++y) {
-        const volatile uint8_t *row = fb->pixels + (size_t)y * fb->stride;
-        for (uint32_t x = 0; x < fb->width; ++x) {
-            const uint8_t b = row[x * 4u + 0u];
-            const uint8_t g = row[x * 4u + 1u];
-            const uint8_t r = row[x * 4u + 2u];
-            *dst++ = r;
-            *dst++ = g;
-            *dst++ = b;
-        }
-    }
-    *width = fb->width;
-    *height = fb->height;
+    auto put = [&](uint32_t ox, uint32_t oy, uint32_t sx, uint32_t sy) {
+        const volatile uint8_t *px = fb->pixels + (size_t)sy * fb->stride + (size_t)sx * 4u;
+        uint8_t *d = rgb + ((size_t)oy * outW + ox) * 3u;
+        d[0] = px[2]; d[1] = px[1]; d[2] = px[0];
+    };
+    for (size_t i = 0; i < (size_t)outW * outH * 3u; ++i) rgb[i] = 0;
+    const uint32_t cropX = fb->width - cropW;
+    for (uint32_t y = 0; y < topH; ++y)
+        for (uint32_t x = 0; x < outW; ++x) put(x, y, cropX + x * 2u, y * 2u);
+    for (uint32_t y = 0; y < thumbH; ++y)
+        for (uint32_t x = 0; x < thumbW; ++x) put(x, topH + y, x * 20u + 10u, y * 20u + 10u);
+    *width = outW;
+    *height = outH;
     return 1;
 }
 static IORegistryEntry *unitScaleChosen;

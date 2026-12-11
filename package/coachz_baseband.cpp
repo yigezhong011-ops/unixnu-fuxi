@@ -2637,6 +2637,19 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
     if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
     // A temporary eUICC card-status indication is not the restored logical SIM.
     const uint8_t *sdu = static_cast<const uint8_t *>(body);
+    // 12-11: the modem's own NAS indications (serving system 0x24, signal 0x51) and the answers CommCenter gets keep the
+    // radio summary current; the summary used to read only the bridge's own early polls and said "not registered" all run.
+    if (r.service == CBN_SVC_NAS && size >= 7u && (sdu[0] == CBQ_QMI_INDICATION || sdu[0] == CBQ_QMI_RESPONSE)) {
+      const uint32_t m = cbd_rd16(sdu + 3);
+      const uint32_t was = bb_radio.reg_state, had = bb_radio.have_serving;
+      if (m == CBN_NAS_GET_SERVING_SYSTEM) {
+        if (cbn_take_serving_system(&bb_radio, sdu, size) && (!had || was != bb_radio.reg_state))
+          printf("COACHZ baseband: the modem says the radio is %s on %u-%u\n", bb_reg_name(bb_radio.reg_state),
+                 (unsigned)bb_radio.mcc, (unsigned)bb_radio.mnc);
+      } else if (m == CBN_NAS_GET_SIGNAL_INFO || m == 0x51u) {
+        cbn_take_signal(&bb_radio, sdu, size);
+      }
+    }
     if (bb_esim_enabled && bb_esim.freeze && r.service == CBE_SVC_UIM && size >= 7 &&
         sdu[0] == CBQ_QMI_INDICATION && cbd_rd16(sdu + 3) == 0x32u) {
       IOLockUnlock(bb_lock);
