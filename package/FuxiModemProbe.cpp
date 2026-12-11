@@ -1706,6 +1706,12 @@ int stepIpaHw()
     printf("FUXI_MODEM: the ipa SHARED_MEM_SIZE is %08x (offset %u, size %u)\n", smem, mem_offset, mem_size);
     printf("FUXI_MODEM: the ipa COMP_CFG is %08x\n", rd(reg, 0x48));
     printf("FUXI_MODEM: the gsi GSI_STATUS is %08x\n", rd(gsi, 0x25000));
+    /* The microcontroller's shared area (UC_SHARED, ipa_data-v5.5.c offset 0x1000; layout ipa_uc.c struct
+       ipa_uc_mem_area: response at +0x0c, IPA_UC_RESPONSE_INIT_COMPLETED 1; hw_state +0x20). Read only: it says
+       whether the microcontroller is up, which mainline waits for before INIT_COMPLETE (0x22). */
+    printf("FUXI_MODEM: the ipa uc area:");
+    for (unsigned w = 0; w < 10; ++w) printf(" %08x", rd(shared, 0x1000u + 4u * w));
+    printf("\n");
     if (smem == 0 || smem == 0xffffffffu || mem_offset + 0x4fe8u > 0x5000u) {
         printf("FUXI_MODEM: the ipa local memory is left alone: SHARED_MEM_SIZE does not read sane\n");
         unmapWindow(reg); unmapWindow(gsi); unmapWindow(shared);
