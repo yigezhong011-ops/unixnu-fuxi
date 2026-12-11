@@ -513,6 +513,7 @@ struct bb_stage_event { uint32_t error_type; uint32_t pad; uint64_t arg1; uint64
 static IOService *bb_ctrl_service;     /* AppleBasebandPCIControl: owns the "bootstage" property */
 static IOService *bb_base_service;     /* AppleBaseband: the reset-detection clients listen here */
 static uint32_t bb_stage;              /* 0 until the modem reports running, then 3 */
+static uint8_t bb_stage_resetting;     /* a reset began and the modem has not reported running since (xigua bb_abp_reset.pending) */
 static uint32_t bb_stage_txn = 0x5a00u, bb_stage_polls;
 static thread_call_t bb_stage_call;
 static const uint32_t kBbStagePollMs = 1000u, kBbStagePollLimit = 120u;
@@ -549,13 +550,15 @@ static void bb_stage_set(uint32_t stage)
   if (stage == bb_stage) return;
   const uint32_t before = bb_stage;
   bb_stage = stage;
+  if (stage == 3) bb_stage_resetting = 0;
   bb_stage_publish();
   printf("COACHZ baseband: bootstage %u -> %u t %u\n", before, stage, bb_now_ms());
   if (stage == 3) bb_stage_post(kBbPostAlive);
 }
 static void bb_reset_detected(void)
 {
-  printf("COACHZ baseband: DMS reset requested by the upper layer: bootstage back to 0, reset detected t %u\n", bb_now_ms());
+  printf("COACHZ baseband: reset requested by the upper layer: bootstage back to 0, reset detected t %u\n", bb_now_ms());
+  bb_stage_resetting = 1;
   bb_stage_set(0);
   bb_stage_post(kBbPostReset);
   bb_stage_polls = 0;
@@ -1919,6 +1922,11 @@ public:
       bb_boot_image_sent = false;
       bb_flush(CBH_SAHARA);
     }
+    /* 12-11, as xigua does: a successful RESET_MODEM or POWERCYCLE is a reset of the Apple-facing side (bootstage 0,
+       0xe3ff8000, then 3 and 0xe3ff8001 once the modem's DMS reports running), and GET_RESET says 1 while it is pending.
+       On the Fake Boot path ABM resets through these selectors, never through DMS Set Operating Mode 4 (cc7). */
+    if (!result && (selector == CBC_RESET_MODEM || selector == CBC_POWERCYCLE)) bb_reset_detected();
+    if (!result && selector == CBC_GET_RESET && nout >= 1 && bb_stage_resetting) out[0] = 1;
     IOLockUnlock(bb_lock);
     if (result == CBC_UNSUPPORTED) printf("COACHZ baseband: AppleBaseband selector %u unsupported\n", selector);
     for (uint32_t i = 0; i < nout; i++) args->scalarOutput[i] = out[i];
