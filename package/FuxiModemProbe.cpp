@@ -510,8 +510,32 @@ void readCrashReason()
     uint32_t size = 0;
     volatile uint8_t *data = item(421, &size);
     if (!data) {
+        /* 12-11: Linux asks with QCOM_SMEM_HOST_ANY, which also searches the global partition; on fuxi the
+           item is not in the apps-modem partition (cc14-cc18 printed "not there" after every fatal). */
+        QcomSmemPartition global = {};
+        uint32_t at = 0, bytes = 0;
+        if (!qcom_smem_partition(&gOwner.smem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &global) &&
+            !qcom_smem_find(&gOwner.smem, &global, 421, &at, &bytes)) {
+            data = gOwner.smem_window.va + at;
+            size = bytes;
+            printf("FUXI_MODEM: the modem's crash reason item is in the global partition\n");
+        }
+    }
+    if (!data) {
         printf("FUXI_MODEM: the modem's crash reason item is not there\n");
         return;
+    }
+    /* The reason is text on Qualcomm modems (Linux qcom_q6v5 prints it with %s): print it as text too. */
+    {
+        char text[161];
+        uint32_t k = 0;
+        for (; k < size && k < 160u; ++k) {
+            const uint8_t c = data[k];
+            if (!c) break;
+            text[k] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
+        }
+        text[k] = 0;
+        printf("FUXI_MODEM: the modem's crash reason text: %s\n", text);
     }
     printf("FUXI_MODEM: the modem's crash reason item is %u bytes:", size);
     for (uint32_t i = 0; i < size && i < 64; ++i) printf(" %02x", data[i]);
