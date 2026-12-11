@@ -451,7 +451,58 @@ static bool drain(Session &s) {
 // second (250 ms of contact, 8 ms steps, alternating direction), through the same publish() the FTM5 events take.
 // Real touches are not read while it runs. [fuxi-tsim] lines say when it starts and ends and how many swipes it made.
 static unsigned gSimStartS;
-static bool gSimApps;           // fuxi-tsim >= 1000: app open/close mode, starting at (value - 1000) s
+static bool gSimApps;
+// claude 12-11: per-tap samples of SpringBoard/backboardd and the GPU while an app opens (BootProcessProbe.c fuxi_tsim_probe).
+extern "C" {
+struct fuxi_tsim_proc { uint64_t main_cpu, proc_cpu; uint32_t main_state, running; int32_t main_trap; int pid; };
+void fuxi_tsim_probe(struct fuxi_tsim_proc out[2]);
+extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
+}
+static constexpr unsigned kStallSamples = 25, kStallStepMs = 24;   // 0..600 ms after the tap
+struct StallSample { uint16_t t; uint16_t sbMain, sbProc, bbMain, bbProc; uint8_t sbSt, bbSt, sbRun, bbRun; int16_t sbTrap; uint16_t gpu, flips; };
+static StallSample gStall[kStallSamples];
+static unsigned gStallN;
+static uint64_t gStallPrevSb[2], gStallPrevBb[2];
+static uint32_t gStallPrevGpu, gStallPrevFlips;
+static uint32_t stallGpuCount() { return &native_adreno_method_stats ? native_adreno_method_stats[5][0] + native_adreno_method_stats[19][0] : 0; }
+static uint16_t stallUs100(uint64_t now, uint64_t &prev) {   // CPU time since the previous sample, in 0.1 ms
+    uint64_t ns = 0;
+    if (prev && now >= prev) absolutetime_to_nanoseconds(now - prev, &ns);
+    prev = now;
+    const uint64_t v = ns / 100000ull;
+    return (uint16_t)(v > 65535 ? 65535 : v);
+}
+static void stallSample(unsigned t, uint32_t flips) {
+    fuxi_tsim_proc p[2];
+    fuxi_tsim_probe(p);
+    const uint32_t gpu = stallGpuCount();
+    StallSample s = {};
+    s.t = (uint16_t)t;
+    s.sbMain = stallUs100(p[0].main_cpu, gStallPrevSb[0]); s.sbProc = stallUs100(p[0].proc_cpu, gStallPrevSb[1]);
+    s.bbMain = stallUs100(p[1].main_cpu, gStallPrevBb[0]); s.bbProc = stallUs100(p[1].proc_cpu, gStallPrevBb[1]);
+    s.sbSt = (uint8_t)p[0].main_state; s.bbSt = (uint8_t)p[1].main_state;
+    s.sbRun = (uint8_t)p[0].running; s.bbRun = (uint8_t)p[1].running; s.sbTrap = (int16_t)p[0].main_trap;
+    s.gpu = (uint16_t)(gpu - gStallPrevGpu); s.flips = (uint16_t)(flips - gStallPrevFlips);
+    gStallPrevGpu = gpu; gStallPrevFlips = flips;
+    if (gStallN < kStallSamples) gStall[gStallN++] = s;
+}
+// One line per long pause: the samples inside it. Each sample: t ms | SpringBoard main ms (R runnable / W waiting, syscall) /
+// all threads ms (runnable threads) | backboardd main / all | GPU submits | display flips, CPU in ms since the previous sample.
+static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
+    static unsigned reports;
+    if (gap < 100 || reports >= 20) return;
+    ++reports;
+    char line[1200];
+    int at = snprintf(line, sizeof line, "[fuxi-tsim-stall] app %u pause %u ms at %u ms:", k, gap, gapAt);
+    for (unsigned i = 0; i < gStallN && at < (int)sizeof line - 80; ++i) {
+        const StallSample &s = gStall[i];
+        if (s.t < gapAt || s.t > gapAt + gap + kStallStepMs) continue;   // samples that end inside the pause, and the one after
+        at += snprintf(line + at, sizeof line - (size_t)at, " %u|sb %u.%u%c%d/%u.%u(%u)|bb %u.%u%c/%u.%u(%u)|g%u|f%u", s.t,
+                       s.sbMain / 10, s.sbMain % 10, (s.sbSt & 4) ? 'R' : 'W', s.sbTrap, s.sbProc / 10, s.sbProc % 10, s.sbRun,
+                       s.bbMain / 10, s.bbMain % 10, (s.bbSt & 4) ? 'R' : 'W', s.bbProc / 10, s.bbProc % 10, s.bbRun, s.gpu, s.flips);
+    }
+    printf("%s\n", line);
+}           // fuxi-tsim >= 1000: app open/close mode, starting at (value - 1000) s
 extern "C" volatile uint32_t native_legacy_direct[14];   // LegacyDisplayProbe: [0] is the display flip count
 static uint64_t gSimBaseAbs;   // the touch loop's start: the arch counter keeps running from power-on (fastboot time included)
 static bool simTick(Session &s) {
@@ -500,9 +551,13 @@ static bool simTick(Session &s) {
                 prevClose = closeLastMs ? closeLastMs - 1400 : 0;
                 prevMoving = (k && closeLastMs + 40 >= prevCycleLen) ? 1 : 0;
                 flips0 = last = flips; flipsSeen = firstMs = lastMs = pressFlips = maxGap = maxGapAt = closeLastMs = 0;
+                gStallN = 0; stallSample(0, flips);   // baseline only: sample i (t >= 24 * i ms) covers the 24 ms before it
+                gStallN = 0;
             }
+            if (gStallN < kStallSamples && t >= (gStallN + 1) * kStallStepMs) stallSample(t, flips);
             if (flips != last) {last = flips; ++pressFlips;}
         } else if (t < 1400) {
+            if (gStallN < kStallSamples && t >= (gStallN + 1) * kStallStepMs) stallSample(t, flips);
             if (flips != last) {
                 last = flips; ++flipsSeen;
                 if (!firstMs) firstMs = t; else if (t - lastMs > maxGap) {maxGap = t - lastMs; maxGapAt = lastMs;}
@@ -515,6 +570,7 @@ static bool simTick(Session &s) {
                        "prev close moved until %u ms (moving at tap %u), press flips %u, longest pause %u ms at %u ms\n", k,
                        (k & 1) ? 3u : 2u, k ? ((k & 1) ? 350u : 1500u) : 0u, firstMs, lastMs, flipsSeen, flips - flips0,
                        prevClose, prevMoving, pressFlips, maxGap, maxGapAt);
+                stallReport(k, maxGapAt, maxGap);
             }
             if (flips != last) {last = flips; closeLastMs = t;}
             if (t < 1650) {touch = true; pt.x = 5400; pt.y = 23800 - (int)((t - 1400) * 9000 / 250);}

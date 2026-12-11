@@ -458,6 +458,52 @@ scan_proc(proc_t p, void *arg)
 	return PROC_RETURNED;
 }
 
+/* claude 12-11: fuxi-tsim app mode samples SpringBoard and backboardd every ~24 ms while an app opens, to see what fills the
+ * 200-240 ms pause after the press highlight. Per process: main thread (first in task->threads) CPU time, state and syscall
+ * number, all threads' CPU time and how many are runnable. Read like scan_proc: task lock tried, no thread locks. */
+struct fuxi_tsim_proc { uint64_t main_cpu, proc_cpu; uint32_t main_state, running; int32_t main_trap; int pid; };
+void fuxi_tsim_probe(struct fuxi_tsim_proc out[2]);
+
+static int
+tsim_scan(proc_t p, void *arg)
+{
+	struct fuxi_tsim_proc *out = (struct fuxi_tsim_proc *)arg;
+	const char *name = proc_best_name(p);
+	const int idx = !strcmp(name, "SpringBoard") ? 0 : !strcmp(name, "backboardd") ? 1 : -1;
+	if (idx < 0 || out[idx].pid) return PROC_RETURNED;
+	task_t task = proc_task(p);
+	if (!task || !task_lock_try(task)) return PROC_RETURNED;
+	struct fuxi_tsim_proc *o = &out[idx];
+	o->pid = proc_pid(p);
+	unsigned visited = 0;
+	thread_t thread;
+	queue_iterate(&task->threads, thread, thread_t, task_threads) {
+		if (visited >= 256) break;
+		bool irq = ml_set_interrupts_enabled(false);
+		const unsigned st = (unsigned)thread->state;
+		const uint64_t cpu = recount_thread_time_mach(thread);
+		int64_t trap = 0;
+		if (!visited) {
+			arm_saved_state_t *upcb = thread->machine.upcb;
+			if (upcb && is_saved_state64(upcb)) trap = (int64_t)get_saved_state_reg(upcb, 16);
+		}
+		ml_set_interrupts_enabled(irq);
+		if (!visited) { o->main_cpu = cpu; o->main_state = st; o->main_trap = (int32_t)trap; }
+		o->proc_cpu += cpu;
+		if (st & TH_RUN) ++o->running;
+		++visited;
+	}
+	task_unlock(task);
+	return PROC_RETURNED;
+}
+
+void
+fuxi_tsim_probe(struct fuxi_tsim_proc out[2])
+{
+	memset(out, 0, 2 * sizeof(*out));
+	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, tsim_scan, out, NULL, NULL);
+}
+
 void fuxi_stall_diag_tick(unsigned sec);
 
 void
