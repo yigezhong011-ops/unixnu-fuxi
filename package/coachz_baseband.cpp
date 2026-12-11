@@ -489,6 +489,9 @@ static uint8_t bb_lpm_pending, bb_lpm_step;
 /* Without ABM nothing opens the sahara channel, so the handshake above would never run and its QMI could not be
    checked. This runs it once, on the bridge's own first DMS answer, when the boot argument asks for it. */
 static uint8_t bb_lpm_once, bb_lpm_tried;
+/* 12-11: sheng-bb-lpm=2 asks for online (mode 0) instead of low power, so a run without CommCenter can show whether an
+   online radio alone stops the modem (CommCenter-on runs died 60-122 s in; CommCenter-off runs never went online). */
+static uint8_t bb_lpm_online;
 static uint32_t bb_lpm_txn = 0x4c00;
 static void bb_lpm_send(void)
 {
@@ -502,7 +505,7 @@ static void bb_lpm_send(void)
   if (bb_lpm_step == 0) {
     n = cbd_request(sdu, bb_lpm_txn, BB_DMS_GET_MODE, 0);
   } else {
-    const uint8_t low_power = 1;
+    const uint8_t low_power = bb_lpm_online ? 0 : 1;
     n = cbd_request(sdu, bb_lpm_txn, BB_DMS_SET_MODE, cbd_tlv(sdu + 7, sizeof sdu - 7u, 0x01, &low_power, 1));
   }
   bb_queue_tx(CBQ_PORT_BASE + (uint32_t)bb_dms_slot, server->node, server->port, sdu, n);
@@ -2396,7 +2399,7 @@ extern "C" void coachz_baseband_configure(int (*send)(uint32_t, uint32_t, uint32
   bb_del_client = del_client;
   {
     uint32_t once = 0;
-    if (PE_parse_boot_argn("sheng-bb-lpm", &once, sizeof once) && once) bb_lpm_once = 1;
+    if (PE_parse_boot_argn("sheng-bb-lpm", &once, sizeof once) && once) { bb_lpm_once = 1; bb_lpm_online = once == 2; }
     uint32_t esim = 0;
     if (PE_parse_boot_argn("coachz-esim", &esim, sizeof esim) && esim) bb_esim_enabled = 1;
     uint32_t relay = 1;
