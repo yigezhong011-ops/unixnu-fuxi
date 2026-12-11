@@ -114,6 +114,39 @@ static inline size_t ci_init_driver_req(uint8_t *out, size_t room, uint16_t txn,
     /* no STATS_DROP region on v4.2 */
     return ci_finish(&b);
 }
+/* SM8550 IPA v5.5 init_modem_driver_req (torvalds/linux drivers/net/ipa/data/ipa_data-v5.5.c). */
+#define CI_V55_MODEM_ROUTE_COUNT 11u
+#define CI_V55_EP_AP_MODEM_RX    23u
+static inline size_t ci_init_driver_req_v55(uint8_t *out, size_t room, uint16_t txn, uint32_t mem_offset, int uc_loaded)
+{
+    struct ci_buf b = { out, room, 0, 0 };
+    ci_header(&b, CI_QMI_REQUEST, txn, CI_INIT_DRIVER);
+    ci_u8(&b, 0x10); ci_u16(&b, 4); ci_u32(&b, CI_PLATFORM_MSM_ANDROID);
+    /* IPA_MEM_MODEM_HEADER: 0x1708, size 0x0240 */
+    ci_tlv_pair(&b, 0x11, mem_offset + 0x1708u, mem_offset + 0x1708u + 0x0240u - 1u);
+    /* IPA_MEM_V4_ROUTE / V6_ROUTE: 0x1528 / 0x1668, modem_route_count = 11 */
+    ci_tlv_pair(&b, 0x12, mem_offset + 0x1528u, CI_V55_MODEM_ROUTE_COUNT - 1u);
+    ci_tlv_pair(&b, 0x13, mem_offset + 0x1668u, CI_V55_MODEM_ROUTE_COUNT - 1u);
+    /* IPA_MEM_V4_FILTER / V6_FILTER: 0x1308 / 0x1408 */
+    ci_tlv_u32(&b, 0x14, mem_offset + 0x1308u);
+    ci_tlv_u32(&b, 0x15, mem_offset + 0x1408u);
+    /* IPA_MEM_MODEM: 0x3898, size 0x0d48 */
+    ci_tlv_pair(&b, 0x16, mem_offset + 0x3898u, 0x0d48u);
+    ci_tlv_u32(&b, 0x17, CI_V55_EP_AP_MODEM_RX);
+    ci_tlv_u8(&b, 0x18, uc_loaded ? 1u : 0u);
+    /* IPA_MEM_MODEM_PROC_CTX: 0x1b40, size 0x0b20 */
+    ci_tlv_pair(&b, 0x19, mem_offset + 0x1b40u, mem_offset + 0x1b40u + 0x0b20u - 1u);
+    /* v5.5 hashed route/filter tables: 0x1488 / 0x15c8 / 0x1288 / 0x1388 */
+    ci_tlv_pair(&b, 0x1b, mem_offset + 0x1488u, CI_V55_MODEM_ROUTE_COUNT - 1u);
+    ci_tlv_pair(&b, 0x1c, mem_offset + 0x15c8u, CI_V55_MODEM_ROUTE_COUNT - 1u);
+    ci_tlv_u32(&b, 0x1d, mem_offset + 0x1288u);
+    ci_tlv_u32(&b, 0x1e, mem_offset + 0x1388u);
+    /* IPA_MEM_STATS_QUOTA_MODEM: 0x2868, size 0x0060; IPA_MEM_STATS_DROP: 0x3870, size 0x0020 */
+    ci_tlv_u32(&b, 0x1f, mem_offset + 0x2868u);
+    ci_tlv_u32(&b, 0x20, mem_offset + 0x0060u);   /* sic: mainline adds mem_offset to the size */
+    ci_tlv_pair(&b, 0x21, mem_offset + 0x3870u, 0x0020u);
+    return ci_finish(&b);
+}
 /* The server's responses (INDICATION_REGISTER, DRIVER_INIT_COMPLETE): result success. */
 static inline size_t ci_success_rsp(uint8_t *out, size_t room, uint16_t txn, uint16_t msg)
 {

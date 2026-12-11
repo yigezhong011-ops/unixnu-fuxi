@@ -24,6 +24,11 @@
 
 #define FUXI_IPA_REG_PA   0x03e00000ull
 #define FUXI_IPA_REG_BYTES 0x00084000u
+/* Mainline Linux arch/arm64/boot/dts/qcom/sm8550.dtsi (qcom,sm8550-ipa, IPA v5.5) */
+#define FUXI_IPA_CORE_PA     0x03f40000ull
+#define FUXI_IPA_CORE_BYTES  0x00010000u
+#define FUXI_IPA_SHARED_PA   0x03f50000ull
+#define FUXI_IPA_SHARED_BYTES 0x00005000u
 #define FUXI_IPA_GSI_PA   0x03e04000ull
 #define FUXI_IPA_GSI_BYTES 0x000fc000u
 #define FUXI_IPA_FW_PA    0x9b080000ull
