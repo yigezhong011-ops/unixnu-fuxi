@@ -141,10 +141,6 @@ text_fixups = [
   # Claude 12-11 (Gemini 12:05 plan, step 1): capabilities::abs::shouldBlockResets() in libTelephonyCapabilities (24A446 VA 0x1cd3b2448,
   # file offset 0x4fb2448 in subcache .19) returns 1 (mov w0,#1; ret), so kCarrierBundleChange and Crash Recovery resets are blocked (test only).
   "dyld_shared_cache_arm64e.19,4fb2448,28f60cf008411f91,20008052c0035fd6",
-  # Claude 12-11 (test only): BootModule::boot_sync block registers "Baseband Crash Recovery" detection only when [x21+0x28] is set
-  # (cbz x8 at VA 0x2bf75868c, subcache .71 file offset 0x735868c). Making it an unconditional b +0x13c skips the registration, so
-  # a crash-recovery HardReset cannot fire right after Booted (cc7: "** baseband crash detected" 4 ms after Booted).
-  "dyld_shared_cache_arm64e.71,735868c,e80900b4,4f000014",
 ]
 kernel_args = [
   "debug=0x14e",

@@ -122,7 +122,7 @@ static int bb_uim_poll_at;      /* next poll, ms */
 static int bb_uim_poll_count;   /* polls sent */
 static int bb_uim_ready;        /* an answer has said app 7 */
 static void bb_queue_tx(uint32_t local_port, uint32_t node, uint32_t port, const uint8_t *data, uint32_t len);
-static void bb_queue_tx(uint32_t local_port, uint32_t node, uint32_t port, const uint8_t *data, uint32_t len);
+static void bb_reset_detected(void);
 
 // The radio, asked for over DMS and NAS (coachz_bb_nas_probe.h). Three read-only requests: whether the radio is
 // on, whether it has registered, and how strong the signal is. Nothing else asks them: the bridge forwards what
@@ -444,6 +444,13 @@ static void bb_queue_tx(uint32_t local_port, uint32_t node, uint32_t port, const
   bb_txq[(bb_tx_head + bb_tx_count++) % BB_TX] = { local_port, node, port, len, copy };
   bb_dms2e_note("enqueue", local_port, data, len, 0);
   const uint32_t slot = local_port - CBQ_PORT_BASE;
+  /* 12-11 (xigua CommCenterAbpReset.inc): an upper-layer DMS Set Operating Mode 4 is a reset. */
+  if (slot < CBQ_MAX_CLIENTS && bb_qmux.client[slot].used && bb_qmux.client[slot].channel != CBQ_INTERNAL &&
+      bb_qmux.client[slot].service == 0x2u && len >= 7u && data[0] == 0x02 && (data[3] | data[4] << 8) == 0x002eu) {
+    uint32_t mlen = 0;
+    const uint8_t *m = cbd_find(data, len, 0x01, &mlen);
+    if (m && mlen >= 1u && m[0] == 4) bb_reset_detected();
+  }
   if (slot < CBQ_MAX_CLIENTS && bb_qmux.client[slot].used && bb_qmux.client[slot].channel == CBQ_INTERNAL) {
     bb_trace("int-tx", 0, bb_qmux.client[slot].service, bb_qmux.client[slot].cid, data, len);
   } else if (slot < CBQ_MAX_CLIENTS && bb_qmux.client[slot].used) {
@@ -494,10 +501,96 @@ static void bb_lpm_send(void)
   }
   bb_queue_tx(CBQ_PORT_BASE + (uint32_t)bb_dms_slot, server->node, server->port, sdu, n);
 }
+// ------------------------------------------------------------------ bootstage from the modem (bb_lock held; the thread call takes it)
+// 12-11, ported from breezeczz/unixnu-xigua (BSD-2-Clause-Patent: kernel/modem/wds-bridge/baseband/CommCenterBootState.inc,
+// XiguaBasebandBootState.h, CommCenterAbpReset.inc, coachz_baseband.cpp). Antigravity checked the completed value on 24A446:
+// the property is 0 from start(), becomes 3 once the modem's own DMS reports a running operating mode (0-3, 6, 7), and the
+// first 3 sends the alive message 0xe3ff8001 on AppleBaseband. Every change also goes out as 0xe3ff8100 on the PCI control.
+// An upper-layer DMS Set Operating Mode 4 (reset) drops the property to 0 and sends 0xe3ff8000; the polls run again until a
+// running answer comes back. The fixed 2 that start() used to publish was never confirmed by the modem.
+static const uint32_t kBbMsgCtrlEvent = 0xe3ff8100u, kBbMsgResetDetected = 0xe3ff8000u, kBbMsgAliveDetected = 0xe3ff8001u;
+struct bb_stage_event { uint32_t error_type; uint32_t pad; uint64_t arg1; uint64_t arg2; };
+static IOService *bb_ctrl_service;     /* AppleBasebandPCIControl: owns the "bootstage" property */
+static IOService *bb_base_service;     /* AppleBaseband: the reset-detection clients listen here */
+static uint32_t bb_stage;              /* 0 until the modem reports running, then 3 */
+static uint32_t bb_stage_txn = 0x5a00u, bb_stage_polls;
+static thread_call_t bb_stage_call;
+static const uint32_t kBbStagePollMs = 1000u, kBbStagePollLimit = 120u;
+static void bb_stage_arm(uint32_t ms);
+static void bb_stage_publish(void)
+{
+  if (!bb_ctrl_service) return;
+  OSNumber *n = OSNumber::withNumber(uint64_t(bb_stage), 32);
+  if (n) { bb_ctrl_service->setProperty("bootstage", n); n->release(); }
+  struct bb_stage_event ev = { 0, 0, bb_stage, 0 };
+  bb_ctrl_service->messageClients(kBbMsgCtrlEvent, &ev, sizeof ev);
+}
+static void bb_stage_set(uint32_t stage)
+{
+  if (stage == bb_stage) return;
+  const uint32_t before = bb_stage;
+  bb_stage = stage;
+  bb_stage_publish();
+  printf("COACHZ baseband: bootstage %u -> %u t %u\n", before, stage, bb_now_ms());
+  if (stage == 3 && bb_base_service) bb_base_service->messageClients(kBbMsgAliveDetected);
+}
+static void bb_reset_detected(void)
+{
+  printf("COACHZ baseband: DMS reset requested by the upper layer: bootstage back to 0, reset detected t %u\n", bb_now_ms());
+  bb_stage_set(0);
+  if (bb_base_service) bb_base_service->messageClients(kBbMsgResetDetected);
+  bb_stage_polls = 0;
+  bb_stage_arm(kBbStagePollMs);
+}
+// One DMS Get Operating Mode on the bridge's own client; its answer is taken by bb_lpm_answer through bb_stage_txn.
+static void bb_stage_poll(void)
+{
+  const struct cbq_server *server = cbq_server_find(&bb_qmux, BB_DMS);
+  if (!server) return;
+  if (bb_dms_slot < 0) bb_dms_slot = cbq_client_alloc(&bb_qmux, CBQ_INTERNAL, BB_DMS);
+  if (bb_dms_slot < 0) return;
+  uint8_t sdu[16];
+  bb_stage_txn++;
+  const uint32_t n = cbd_request(sdu, bb_stage_txn, BB_DMS_GET_MODE, 0);
+  bb_queue_tx(CBQ_PORT_BASE + (uint32_t)bb_dms_slot, server->node, server->port, sdu, n);
+}
+static void bb_stage_tick(thread_call_param_t, thread_call_param_t)
+{
+  if (!bb_ctrl_service || bb_stage == 3) return;
+  IOLockLock(bb_lock);
+  bb_stage_poll();
+  IOLockUnlock(bb_lock);
+  if (++bb_stage_polls < kBbStagePollLimit) bb_stage_arm(kBbStagePollMs);
+  else printf("COACHZ baseband: bootstage polls stopped at stage %u after %u polls\n", bb_stage, bb_stage_polls);
+}
+static void bb_stage_arm(uint32_t ms)
+{
+  if (!bb_stage_call) bb_stage_call = thread_call_allocate(bb_stage_tick, nullptr);
+  if (!bb_stage_call) return;
+  uint64_t deadline;
+  clock_interval_to_deadline(ms, kMillisecondScale, &deadline);
+  thread_call_enter_delayed(bb_stage_call, deadline);
+}
+static void bb_stage_answer(const uint8_t *sdu, uint32_t n)
+{
+  uint32_t len = 0;
+  const uint8_t *mode = cbd_find(sdu, n, 0x01, &len);
+  const uint32_t error = cbd_error(sdu, n);
+  if (error || !mode || len < 1u) {
+    printf("COACHZ baseband: bootstage poll: no operating mode (error 0x%x) t %u\n", error, bb_now_ms());
+    return;
+  }
+  const uint8_t m = mode[0];
+  if (m == 4 || m == 5) { bb_stage_set(0); return; }          // resetting or shutting down
+  if (m <= 3 || m == 6 || m == 7) bb_stage_set(3);             // the firmware runs
+  printf("COACHZ baseband: bootstage poll: operating mode %u, stage %u t %u\n", m, bb_stage, bb_now_ms());
+}
+
 // An answer on the bridge's DMS client: 1 when it was one.
 static int bb_lpm_answer(uint32_t dst_port, const uint8_t *sdu, uint32_t n)
 {
   if (bb_dms_slot < 0 || dst_port != CBQ_PORT_BASE + (uint32_t)bb_dms_slot) return 0;
+  if (n >= 7u && sdu[0] == 0x02 && cbd_rd16(sdu + 1) == bb_stage_txn) { bb_stage_answer(sdu, n); return 1; }
   /* Not our transaction: this client is shared with the radio probe (bb_radio_step), which asks its own question on
      the same DMS client, so an answer that is not ours has to fall through to that probe. The reference has this
      client to itself and may swallow anything, which is why its return value here cannot be copied as it stands. */
@@ -1724,16 +1817,9 @@ static IOReturn bb_open(IOService *service, task_t task, void *security, UInt32 
   return kIOReturnSuccess;
 }
 
-/* Claude 12-10 night, ported from GIT-LINCC/nx789j-hakios-ios26 (MPL-2.0; HakiosBaseband.cpp setBootstageProperty, docs/baseband/
- * m0_commcenter_re.md 1.1): Apple's AppleBasebandPCIControl publishes "bootstage" as a 32-bit number (0 PBL, 1 SBL, 2 AMSS) and
- * sends interest message 0xe3ff8100 with a 24-byte {abpErrorType, pad, arg1 = stage, arg2} when it changes.
- * libTelephonyBasebandDynamic treats bootstage < 2 as "baseband down", and BootModule's Fake Boot path waits for bootstage 2.
- * Our services are published only once the modem's QRTR is up (coachz_baseband_configure), so the modem is in AMSS from the start:
- * bootstage is 2 at start(), and after ABM opens the control client the ready event goes out at 1, 3, 8 and 15 s (12-11, after Antigravity: a late interest registration must not miss it; ABM registers its
- * interest notification after the open). */
-static const uint32_t kBbMsgCtrlEvent = 0xe3ff8100u;
+/* Ready events for ABM: the current bootstage at 1, 3, 8 and 15 s after ABM opens the control client, so a late
+ * interest registration does not miss it (12-11, after Antigravity). The bootstage itself is set by bb_stage_* above. */
 struct bb_abp_event { uint32_t error_type; uint32_t pad; uint64_t arg1; uint64_t arg2; };
-static IOService *bb_ctrl_service;
 static thread_call_t bb_ctrl_ready_call;
 static uint32_t bb_ctrl_ready_left, bb_ctrl_ready_sent;
 static const uint32_t bb_ctrl_ready_gap_ms[] = {2000, 5000, 7000};   // after the first at 1 s: 3, 8, 15 s
@@ -1741,10 +1827,10 @@ static void bb_ctrl_ready(thread_call_param_t, thread_call_param_t)
 {
   IOService *service = bb_ctrl_service;
   if (!service) return;
-  bb_abp_event ev = { 0, 0, 2, 0 };
+  bb_abp_event ev = { 0, 0, bb_stage, 0 };
   const IOReturn r = service->messageClients(kBbMsgCtrlEvent, &ev, sizeof ev);
   bb_ctrl_ready_sent++;
-  printf("COACHZ baseband: PCIControl ready event %u (bootstage 2, message 0x%x) -> 0x%x\n", bb_ctrl_ready_sent, kBbMsgCtrlEvent, r);
+  printf("COACHZ baseband: PCIControl ready event %u (bootstage %u, message 0x%x) -> 0x%x\n", bb_ctrl_ready_sent, bb_stage, kBbMsgCtrlEvent, r);
   if (bb_ctrl_ready_left && --bb_ctrl_ready_left && bb_ctrl_ready_call) {
     const uint32_t n = sizeof bb_ctrl_ready_gap_ms / sizeof bb_ctrl_ready_gap_ms[0];
     const uint32_t i = n - bb_ctrl_ready_left < n ? n - bb_ctrl_ready_left : n - 1;   // left 3 -> 0, 2 -> 1, 1 -> 2
@@ -1760,14 +1846,11 @@ public:
   bool start(IOService *provider) override
   {
     if (!IOService::start(provider)) return false;
-    OSNumber *stage = OSNumber::withNumber(2ULL, 32);
-    if (stage) {
-      setProperty("bootstage", stage);
-      stage->release();
-    }
     bb_ctrl_service = this;
+    bb_stage = 0;
+    bb_stage_publish();
     if (!bb_ctrl_ready_call) bb_ctrl_ready_call = thread_call_allocate(bb_ctrl_ready, nullptr);
-    printf("COACHZ baseband: PCIControl bootstage 2 (AMSS) published\n");
+    printf("COACHZ baseband: PCIControl bootstage 0, waiting for the modem to report running\n");
     return true;
   }
   IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
@@ -1777,6 +1860,7 @@ public:
     const IOReturn r = bb_open<AppleBasebandPCIControlUserClient>(this, t, s, type, p, out);
     if (r == kIOReturnSuccess && bb_ctrl_ready_call) {
       bb_ctrl_ready_left = 4;
+      if (bb_stage != 3) { bb_stage_polls = 0; bb_stage_arm(kBbStagePollMs); }
       uint64_t deadline;
       clock_interval_to_deadline(1000, kMillisecondScale, &deadline);
       thread_call_enter_delayed(bb_ctrl_ready_call, deadline);
@@ -1836,6 +1920,12 @@ OSDefineMetaClassAndStructors(baseband, IOService)
 class AppleBaseband : public baseband {
   OSDeclareDefaultStructors(AppleBaseband)
 public:
+  bool start(IOService *provider) override
+  {
+    if (!baseband::start(provider)) return false;
+    bb_base_service = this;
+    return true;
+  }
   IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
   {
     /* The one open that told us nothing until now: the PCI control and every channel print, this did not, so a log
