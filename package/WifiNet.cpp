@@ -976,8 +976,17 @@ int exec_cmd(WifiCmd &c) {
         c.ssid_len && c.ssid_len <= 32 ? c.ssid : nullptr, c.ssid_len <= 32 ? c.ssid_len : 0,
         c.mhz_count ? c.mhz : nullptr, c.mhz_count);
     state_lock();
+    const bool wasOnAir = gSm.scan == WIFI_SCAN_ON_AIR;
     wifi_sm_scan_on_air_result(&gSm, result, merged, c.mhz_count ? c.mhz : nullptr, c.mhz_count, airNow);
     state_unlock();
+    if (result && !merged && wasOnAir) {
+      // round147: the firmware refused the scan (WMI scan start failure, mostly while joined). Without this wifid waited for a
+      // scan-done until the 22 s watchdog and Settings > Wi-Fi froze; answer from the cache instead.
+      WifiActions failAct{}; failAct.bits |= WIFI_ACT_POST_SCAN_DONE;
+      execute_actions(failAct);
+      static unsigned failShown;
+      if (failShown++ < 64) log(4, "wifi-net: on-air scan failed (%d): scan done posted from the cache (fresh=%d)", result, fresh_bss_count());
+    }
     if (result) {
       log(4, "wifi-net: scan rejected by module (%d, radio=%u sta=%u)", result, radio, raw.state);
       return ENETDOWN;

@@ -731,6 +731,35 @@ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
 // A request for the modem, with the data port named as this modem has it.
 static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
 {
+  // 12-11, ported from breezeczz/unixnu-xigua (BSD-2-Clause-Patent, coachz_baseband.cpp), cc8: the NAS task stopped answering
+  // after 0x99 and the Apple extensions, and the 0x45 timeout made CommCenter reset the modem.
+  // iOS 27 CommCenter adds NAS requests that the iOS 16 release never sent. The stock MPSS accepts
+  // message 0x99 as one of its own, and its NAS task stops answering every later request.
+  if (r.service==3 && r.len>=7 && sdu[0]==0) {
+    const uint32_t message=cbd_rd16(sdu+3);
+    // The D94AP stack uses these exact extension-only SET forms. The shared
+    // mode, domain and roaming requests remain owned by the modem.
+    const bool vendor_hint = message == 0x33 &&
+      ((r.len == 11 && (sdu[7] == 0xa7 || sdu[7] == 0xa8 || sdu[7] == 0x34)) ||
+       (r.len == 18 && sdu[7] == 0x2e && cbd_rd16(sdu + 8) == 4 && sdu[14] == 0xa4) ||
+       (r.len == 23 && sdu[7] == 0xa5 && cbd_rd16(sdu + 8) == 1 && sdu[11] == 0xa4 &&
+        cbd_rd16(sdu + 12) == 1 && sdu[15] == 0xa6 && cbd_rd16(sdu + 16) == 5));
+    // These Apple NAS extensions have no request or response entries in the
+    // SM8550 NAS IDL. Complete each stock transaction with Not Supported before
+    // handing it to QRTR. The QMI numbers are scoped to NAS.
+    const bool apple_extension = message == 0x5556 || message == 0x5557 ||
+                                 message == 0x5562 || message == 0x5569 ||
+                                 (r.len == 7 && !cbd_rd16(sdu + 5) &&
+                                  (message == 0x0073 || message == 0x0110));
+    if (message == 0x99 || vendor_hint || apple_extension) {
+      const bool already_supported = vendor_hint && r.len == 11 && sdu[7] == 0xa8;
+      const uint32_t n=cbq_private_answer(sdu,r.service,r.cid,already_supported?0:CBQ_ERR_NOT_SUPPORTED,nullptr,0,bb_out,sizeof bb_out);
+      if (n) bb_push(r.channel?CBH_QMUX2:CBH_QMUX1,bb_out,n);
+      static unsigned kept;
+      if (kept++<16) printf("COACHZ baseband: iOS 27 NAS request kept from MPSS message=%x bytes=%u\n",message,r.len);
+      return;
+    }
+  }
   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
   bb_sim_request(r, sdu);
   if (bb_esim_enabled && r.service == CBE_SVC_UIM && bb_esim.route_failed) {
