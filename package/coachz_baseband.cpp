@@ -61,6 +61,7 @@ struct bb_tx { uint32_t local_port, node, port, len; uint8_t *data; };
 static IOLock *bb_lock;
 static thread_call_t bb_complete_call;
 static struct cbq_bridge *bb_qmux_heap;
+static void bb_nas_relay_alloc(void);   // NAS relay tables, allocated with the other bridge buffers
 #define bb_qmux (*bb_qmux_heap)
 static struct cbs_device *bb_sahara_heap;
 #define bb_sahara (*bb_sahara_heap)
@@ -194,6 +195,7 @@ static void bb_init(void)
   bb_lock = IOLockAlloc();
   bb_complete_call = thread_call_allocate(bb_complete, nullptr);
   cbq_init(&bb_qmux);
+  bb_nas_relay_alloc();
   bb_esim_in = static_cast<uint8_t *>(IOMallocData(BB_ESIM_BYTES));
   bb_esim_resp = static_cast<uint8_t *>(IOMallocData(BB_ESIM_BYTES));
   cbe_init(&bb_esim, bb_esim_in, bb_esim_in ? BB_ESIM_BYTES : 0,
@@ -795,9 +797,19 @@ static uint8_t bb_nas_owner_bound[2];
 static uint8_t bb_nas_host_sub[CBQ_MAX_CLIENTS], bb_nas_host_sub_cid[CBQ_MAX_CLIENTS];
 static uint8_t bb_nas_reg_on[2][0x22];
 struct bb_nas_relay_entry { uint16_t relay_txn, host_txn, msg, slot; uint32_t sent_ms; uint8_t used, cid; };
-static struct bb_nas_relay_entry bb_nas_relays[64];
+// On the heap (bb_nas_relay_alloc): the prelinker refuses a larger __DATA for this kext (190036f build-34).
+#define BB_NAS_RELAYS 64u
+static struct bb_nas_relay_entry *bb_nas_relays;
+static uint8_t *bb_nas_buf;   // 4096 bytes, one relayed request or answer at a time (under bb_lock)
 static uint16_t bb_nas_relay_serial = 0x9000u;
 static uint32_t bb_nas_relayed, bb_nas_relay_answered, bb_nas_relay_expired, bb_nas_relay_unknown, bb_nas_relay_local;
+
+static void bb_nas_relay_alloc(void)
+{
+  bb_nas_relays = static_cast<struct bb_nas_relay_entry *>(IOMallocZeroData(BB_NAS_RELAYS * sizeof(struct bb_nas_relay_entry)));
+  bb_nas_buf = static_cast<uint8_t *>(IOMallocData(4096));
+  if (!bb_nas_relays || !bb_nas_buf) { bb_nas_relay_on = 0; printf("COACHZ nas-relay: no memory, off\n"); }
+}
 
 static unsigned bb_nas_sub_of(uint32_t slot)
 {
@@ -838,8 +850,10 @@ static void bb_nas_answer_local(const struct cbq_result &r, const uint8_t *sdu)
 
 static void bb_nas_relay_expire(uint32_t now)
 {
-  for (auto &e : bb_nas_relays)
+  for (uint32_t i = 0; i < BB_NAS_RELAYS; i++) {
+    struct bb_nas_relay_entry &e = bb_nas_relays[i];
     if (e.used && now - e.sent_ms > 30000u) { e.used = 0; ++bb_nas_relay_expired; }
+  }
 }
 
 // A host NAS request (type 0). Returns 1 when it was answered here or relayed.
@@ -893,13 +907,13 @@ static int bb_nas_relay_request(const struct cbq_result &r, const uint8_t *sdu)
     return 1;
   }
   struct bb_nas_relay_entry *e = nullptr;
-  for (auto &x : bb_nas_relays) if (!x.used) { e = &x; break; }
+  for (uint32_t i = 0; i < BB_NAS_RELAYS; i++) if (!bb_nas_relays[i].used) { e = &bb_nas_relays[i]; break; }
   if (!e) {   // all 64 in flight: the oldest gives way
     e = &bb_nas_relays[0];
-    for (auto &x : bb_nas_relays) if (x.sent_ms < e->sent_ms) e = &x;
+    for (uint32_t i = 0; i < BB_NAS_RELAYS; i++) if (bb_nas_relays[i].sent_ms < e->sent_ms) e = &bb_nas_relays[i];
     ++bb_nas_relay_expired;
   }
-  static uint8_t copy[1024];
+  uint8_t *copy = bb_nas_buf;
   memcpy(copy, sdu, r.len);
   const uint16_t txn = bb_nas_next_txn();
   copy[1] = (uint8_t)txn; copy[2] = (uint8_t)(txn >> 8);
@@ -918,11 +932,12 @@ static int bb_nas_owner_rx(uint32_t dst_port, uint32_t node, const uint8_t *sdu,
   if (size < 7u || size > 4096u) return 1;
   if (sdu[0] == 2u) {
     const uint16_t txn = (uint16_t)cbd_rd16(sdu + 1);
-    for (auto &e : bb_nas_relays) {
+    for (uint32_t i = 0; i < BB_NAS_RELAYS; i++) {
+      struct bb_nas_relay_entry &e = bb_nas_relays[i];
       if (!e.used || e.relay_txn != txn) continue;
       e.used = 0;
       if (e.slot >= CBQ_MAX_CLIENTS || !bb_qmux.client[e.slot].used || bb_qmux.client[e.slot].cid != e.cid) return 1;
-      static uint8_t back[4096];
+      uint8_t *back = bb_nas_buf;
       memcpy(back, sdu, size);
       back[1] = (uint8_t)e.host_txn; back[2] = (uint8_t)(e.host_txn >> 8);
       const struct cbq_result h = cbq_from_modem(&bb_qmux, CBQ_PORT_BASE + e.slot, node, back, size, bb_out, sizeof bb_out);
