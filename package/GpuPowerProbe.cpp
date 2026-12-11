@@ -1908,7 +1908,7 @@ void gpuDcvsThread(void *, wait_result_t) {
     unsigned floor = bootArg("gpu-dcvs-min", 3);
     if (floor < 1) floor = 1;
     if (floor > kGpuTop) floor = kGpuTop;
-    unsigned activeMin = bootArg("gpu-dcvs-active-min", 3);
+    unsigned activeMin = bootArg("gpu-dcvs-active-min", 5);
     if (activeMin < 1) activeMin = 1;
     if (activeMin > kGpuTop) activeMin = kGpuTop;
     const bool displayTop = bootArg("gpu-dcvs-display-top", 0) != 0;
@@ -1937,7 +1937,7 @@ void gpuDcvsThread(void *, wait_result_t) {
     uint32_t seen = 0, seenBusy = 0, seenFaint = 0, seenRing = 0, longestUs = 0, longestMHz = 0;
     uint64_t boostAbs = 0, touchEnd = 0, wakeEnd = 0, wakeAbs = 0;
     // 12-10: 600 ms as upstream Mrioosts 1ace767 and Kerfand 3d1edfe; app opened 1.5 s after a close: 69-71 -> 77-83 frames in 1.3 s (2 runs each)
-    nanoseconds_to_absolutetime((uint64_t)bootArg("gpu-dcvs-boost-ms", 600) * 1000000, &boostAbs);
+    nanoseconds_to_absolutetime((uint64_t)bootArg("gpu-dcvs-boost-ms", 1000) * 1000000, &boostAbs);
     nanoseconds_to_absolutetime(50000000ull, &wakeAbs);
     auto touchCount = [&]() -> uint32_t {
         return (&native_hid_input_events ? native_hid_input_events[6] : 0) + (&native_touch_seq ? native_touch_seq : 0);
