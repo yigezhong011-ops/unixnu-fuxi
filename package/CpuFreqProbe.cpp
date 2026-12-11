@@ -295,7 +295,7 @@ bool gThermalLegacy = false;
 bool gComfortCap = true;   // fuxi: cpufreq-comfort (thermalCapPercent handheld ceiling on top of the ACK policy)
 bool gEShedEnabled = true;
 unsigned gGoldShedMode = 1u;
-bool gD2ShedTurbo = false;
+bool gD2ShedTurbo = true;
 uint32_t gAppliedRecMask = SHENG_CPU_MASK_ALL;
 uint32_t gD1LmhCapKHz = 2323200u;
 int gMemThermalActive = 0;
@@ -1028,7 +1028,9 @@ void governorThread(void *, wait_result_t) {
                     }
                     // fuxi handheld comfort ceiling (70..85 C -> 100..55%, 50% at >= 85 C) layered under the ACK curve:
                     // a phone shell has no tablet-sized heat spreader. cpufreq-comfort=0 leaves only the upstream curve.
-                    if (gComfortCap) {
+                    // Allow Prime X3 (d2) touch-boost bursts up to 85 C to clear SpringBoard app-launch CPU stalls;
+                    // sustained non-boost load still obeys the 70 C comfort cap and upstream hardware thermal curve.
+                    if (gComfortCap && !(d == 2 && boost && capSnap->cpu_mc[2] < 85000)) {
                         const uint32_t pct = thermalCapPercent(capSnap->cpu_mc[d], false);
                         if (pct < 100u) {
                             uint64_t comfortKHz = (uint64_t)l.khz[nonTurboMax] * pct / 100ull;
@@ -1298,7 +1300,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     // fuxi handheld defaults kept (boost 350 ms, frame 180 ms / 50 %, boost max 75 C); the R12 knobs use upstream defaults
     // (Prime framing floor 100 %, E-shed on, edge-gold-lmh-shed=1, d1 LMh cap 2323.2 MHz).
     unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 350, frameMs = 180, framePct = 50, primeFramePct = 100, hidBoost = 1;
-    unsigned boostEn = 0, boostMaxC = 75, boostResumeC = 0, memBcmEn = 1, thermalLegacy = 0, eShedEn = 1, goldShedEn = 1, d2ShedTurbo = 0;
+    unsigned boostEn = 1, boostMaxC = 85, boostResumeC = 0, memBcmEn = 1, thermalLegacy = 0, eShedEn = 1, goldShedEn = 1, d2ShedTurbo = 1;
     unsigned comfort = 1;
     PE_parse_boot_argn("cpufreq-comfort", &comfort, sizeof(comfort));
     gComfortCap = (comfort != 0);
