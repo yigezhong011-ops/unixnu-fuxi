@@ -728,6 +728,55 @@ static void bb_pdp_note(uint32_t local_port, uint32_t cid, uint32_t channel, con
 
 static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
 
+// 12-11, ported from breezeczz/unixnu-xigua (BSD-2-Clause-Patent, CommCenterNasState.inc): cc9's NAS Register Indications
+// carry Apple-private TLVs (0xa0, 0xd0, 0xd1) and the modem's NAS stopped answering.
+// Filter Apple-private notification TLVs from NAS Register Indications (0x03)
+// if a request ever bypasses the shared multiplexer before control admission.
+static bool bb_nas_handle_register(const cbq_result &r, const uint8_t *&sdu, unsigned &bytes)
+{
+    if (r.service != 3u || bytes < 7 || sdu[0] != 0 ||
+        cbd_rd16(sdu + 3) != 3u || cbd_rd16(sdu + 5) != bytes - 7 ||
+        !cbd_sdu_ok(sdu, bytes))
+        return false;
+
+    static uint8_t translated[256];
+    uint8_t seen[32] = {};
+    unsigned used = 7;
+    for (unsigned at = 7; at < bytes;) {
+        const unsigned type = sdu[at];
+        const unsigned size = cbd_rd16(sdu + at + 1);
+        if (seen[type / 8] & (1u << (type % 8))) return false;
+        seen[type / 8] |= static_cast<uint8_t>(1u << (type % 8));
+        if ((type >= 0x10 && type <= 0x20 && type != 0x11 && type != 0x16 && size == 1) ||
+            (type == 0x21 && size == 2)) {
+            const unsigned count = cbd_tlv(translated + used, sizeof(translated) - used,
+                                           type, sdu + at + 3, size);
+            if (!count) return false;
+            used += count;
+        }
+        at += 3 + size;
+    }
+    if (bytes > 7 && used == 7) {
+        const unsigned n = cbq_private_answer(sdu, r.service, r.cid, CBQ_ERR_NOT_SUPPORTED,
+                                              nullptr, 0, bb_out, sizeof bb_out);
+        if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, n);
+        static unsigned dropped_only_private;
+        if (dropped_only_private++ < 16)
+            printf("COACHZ NAS state: private-only register events cid=%u txn=%u bytes=%u\n",
+                   r.cid, cbd_rd16(sdu + 1), bytes);
+        return true;
+    }
+    if (used >= bytes) return false;
+    memcpy(translated, sdu, 7);
+    cbq_wr16(translated + 5, used - 7);
+    static unsigned filtered;
+    if (filtered++ < 16) printf("COACHZ NAS state: register events cid=%u txn=%u private TLVs removed, %u -> %u bytes\n",
+                                r.cid, cbd_rd16(sdu + 1), bytes, used);
+    bytes = used;
+    sdu = translated;
+    return false;
+}
+
 // A request for the modem, with the data port named as this modem has it.
 static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
 {
@@ -757,6 +806,15 @@ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
       if (n) bb_push(r.channel?CBH_QMUX2:CBH_QMUX1,bb_out,n);
       static unsigned kept;
       if (kept++<16) printf("COACHZ baseband: iOS 27 NAS request kept from MPSS message=%x bytes=%u\n",message,r.len);
+      return;
+    }
+    const uint8_t *reg = sdu;
+    unsigned reg_len = r.len;
+    if (bb_nas_handle_register(r, reg, reg_len)) return;
+    if (reg != sdu) {
+      struct cbq_result wire = r;
+      wire.len = reg_len;
+      bb_to_modem(wire, reg);   // the filtered copy passes the filter unchanged
       return;
     }
   }
