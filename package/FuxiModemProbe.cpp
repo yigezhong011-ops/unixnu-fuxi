@@ -1717,6 +1717,53 @@ int stepIpaHw()
         unmapWindow(reg); unmapWindow(gsi); unmapWindow(shared);
         return -5;
     }
+    /* ipa_config's register part for v5.5, in mainline's order (ipa_main.c ipa_hardware_config, then
+       ipa_resource.c ipa_resource_config; values from ipa_reg-v5.5.c and ipa_data-v5.5.c):
+       - _bcr, _tx, _clkon and _hashing return early on v4.5+;
+       - _comp: COMP_CFG |= GSI_MULTI_INORDER_RD_DIS (bit 7) | GSI_MULTI_INORDER_WR_DIS (bit 8);
+       - _qsb: QSB_MAX_WRITES 0; QSB_MAX_READS 0x80 (mainline's second "val =" keeps only GEN_QMB_1_MAX_READS 8,
+         copied as it is);
+       - ipa_qtime_config: XO_CLK_DIV 0, QTIME_TIMESTAMP_CFG TAG 14 | NAT 24, PULSE_GRAN 100 us / 1 ms / 10 ms /
+         10 ms (ipa_reg.h enum ipa_pulse_gran: 3, 4, 5, 5), XO_CLK_DIV 191 then | DIV_ENABLE;
+       - ipa_hardware_dcd_config: IDLE_INDICATION_CFG debounce 256;
+       - resources: SRC_RSRC_GRP_xx 0x500 + 0x20 * type, DST 0x600 + 0x20 * type, X min 5:0 max 13:8,
+         Y min 21:16 max 29:24, every group below the group count written (6 source, 7 destination). */
+    {
+        wr(reg, 0x48, rd(reg, 0x48) | (1u << 7) | (1u << 8));
+        wr(reg, 0x70, 0);
+        wr(reg, 0x74, 0x80);
+        wr(reg, 0x4b0, 0);
+        wr(reg, 0x4ac, (14u << 8) | (24u << 16));
+        wr(reg, 0x4b4, 3u | (4u << 3) | (5u << 6) | (5u << 9));
+        wr(reg, 0x4b0, 191u);
+        wr(reg, 0x4b0, 191u | (1u << 31));
+        wr(reg, 0x4a8, 256u);
+        auto lim = [](uint32_t xmin, uint32_t xmax, uint32_t ymin, uint32_t ymax) {
+            return xmin | (xmax << 8) | (ymin << 16) | (ymax << 24);
+        };
+        static const uint32_t src[5][3][4] = {
+            {{3, 9, 4, 10}, {0, 0, 0, 0}, {1, 63, 0, 63}},   /* PKT_CONTEXTS */
+            {{9, 9, 12, 12}, {0, 0, 0, 0}, {10, 10, 0, 0}},  /* DESCRIPTOR_LISTS */
+            {{9, 9, 24, 24}, {0, 0, 0, 0}, {20, 20, 0, 0}},  /* DESCRIPTOR_BUFF */
+            {{0, 63, 0, 63}, {0, 0, 0, 0}, {1, 63, 0, 63}},  /* HPS_DMARS */
+            {{22, 22, 16, 16}, {0, 0, 0, 0}, {16, 16, 0, 0}} /* ACK_ENTRIES */
+        };
+        for (unsigned t = 0; t < 5; ++t)
+            for (unsigned g = 0; g < 3; ++g)
+                wr(reg, 0x500 + 0x20 * t + 4 * g, lim(src[t][g][0], src[t][g][1], src[t][g][2], src[t][g][3]));
+        static const uint32_t dst[3][4][4] = {
+            {{6, 6, 5, 5}, {0, 0, 0, 0}, {0, 0, 0, 0}, {39, 39, 0, 0}},  /* DATA_SECTORS */
+            {{0, 3, 0, 3}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},    /* DPS_DMARS */
+            {{0, 63, 0, 63}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}   /* ULSO_SEGMENTS */
+        };
+        for (unsigned t = 0; t < 3; ++t)
+            for (unsigned g = 0; g < 4; ++g)
+                wr(reg, 0x600 + 0x20 * t + 4 * g, lim(dst[t][g][0], dst[t][g][1], dst[t][g][2], dst[t][g][3]));
+        __asm__ volatile("dsb sy" ::: "memory");
+        printf("FUXI_MODEM: the ipa hardware config is written: COMP_CFG %08x QSB_MAX_READS %08x PULSE_GRAN %08x "
+               "XO_DIV %08x SRC0 %08x DST0 %08x\n", rd(reg, 0x48), rd(reg, 0x74), rd(reg, 0x4b4), rd(reg, 0x4b0),
+               rd(reg, 0x500), rd(reg, 0x600));
+    }
     /* ipa_mem_setup's zeroing: {offset, bytes}. HDR_INIT_LOCAL covers MODEM_HEADER and AP_HEADER together. */
     static const uint16_t zeroed[][2] = {{0x1708, 0x0240 + 0x01e0}, {0x1b40, 0x0b20}, {0x2660, 0x0200}, {0x3898, 0x0d48}};
     for (const auto &z : zeroed)
