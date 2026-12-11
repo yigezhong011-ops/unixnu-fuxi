@@ -46,6 +46,7 @@ extern "C" void fuxi_coachz_static_init(void) __asm__("__GLOBAL__sub_I_coachz_ba
 #include "FuxiModemTftp.h"
 #include "FuxiAdspFirmware.h"
 #include "QcomMdt.h"
+#include "SmmuBypass.h"
 #include "QcomQmp.h"
 #include "QcomRpmh.h"
 #include "FuxiRpmhCorner.h"
@@ -1488,6 +1489,38 @@ int stepPasStart()
  * names neither modem-init nor qcom,gsi-loader (ipa_main.c:737-741), and its probe returned -2 when the file was
  * missing (docs/目标-M5.md:404); and the region the images land in is all zeros on this board today, which is how
  * the absence of that load was visible at all. */
+/* 12-11: the IPA's two streams in the apps SMMU, put in pass-through before the IPA is let out of reset.
+ * cc25 released the IPA without them and the whole AP stopped about 6 s later with no output. Linux sm8550.dtsi,
+ * ipa@3f40000: iommus = <&apps_smmu 0x4a0 0x0>, <&apps_smmu 0x4a2 0x0>; xigua (XiguaMpssBoot.cpp) maps the
+ * streams before ipa_boot_start. The bypass bank and the order are the ones the audio, touch and Bluetooth
+ * drivers already use on this board (SmmuBypass.h). */
+uint32_t ipaSmmuRd(void *ctx, unsigned o) {return *reinterpret_cast<volatile uint32_t *>(static_cast<volatile uint8_t *>(ctx) + o);}
+void ipaSmmuWr(void *ctx, unsigned o, uint32_t v)
+{
+    *reinterpret_cast<volatile uint32_t *>(static_cast<volatile uint8_t *>(ctx) + o) = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+int ipaSmmuBypass()
+{
+    static const uint16_t streams[] = {0x4a0, 0x4a2};
+    Window smmu = {};
+    if (!mapWindow(smmu, 0x15000000ULL, 0xd0000ULL)) {
+        printf("FUXI_MODEM: the ipa smmu window did not map\n");
+        return -12;
+    }
+    struct smmu_io io = {const_cast<uint8_t *>(smmu.va), ipaSmmuRd, ipaSmmuWr};
+    int failed = 0;
+    for (unsigned i = 0; i < sizeof streams / sizeof streams[0]; ++i) {
+        struct smmu_plan plan = smmu_plan_bypass(&io, streams[i], 0x80000000ULL, 0x80000000ULL);
+        const char *e = plan.error ? plan.error : smmu_configure_bypass(&io, &plan, streams[i]);
+        printf("FUXI_MODEM: the ipa stream 0x%x: %s (slot %u bank %u reuse %d)\n", streams[i], e ? e : "pass-through",
+               plan.slot, plan.bank, plan.reuse);
+        if (e) failed++;
+    }
+    unmapWindow(smmu);
+    return failed ? -5 : 0;
+}
+
 int stepIpaFirmware()
 {
     const uint32_t pas = fuxi_modem_pas_id(FuxiModemPasImageIpa);
@@ -1509,6 +1542,14 @@ int stepIpaFirmware()
     if (rc) {
         printf("FUXI_MODEM: the ipa firmware was refused (%d)\n", rc);
         return rc;
+    }
+    {
+        uint32_t smmu = 1;
+        (void)PE_parse_boot_argn("sheng-ipa-smmu", &smmu, sizeof smmu);
+        if (smmu && ipaSmmuBypass()) {
+            printf("FUXI_MODEM: the ipa is kept in reset: its streams are not in pass-through\n");
+            return -5;
+        }
     }
     printf("FUXI_MODEM: step: the ipa's reset\n");
     const ScmResult reset = secureCall(fuxi_modem_pas_command(fuxi_modem_pas_reset_step),
