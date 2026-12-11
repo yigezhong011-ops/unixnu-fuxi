@@ -144,7 +144,10 @@ static inline size_t ci_init_driver_req_v55(uint8_t *out, size_t room, uint16_t 
     /* IPA_MEM_STATS_QUOTA_MODEM: 0x2868, size 0x0060; IPA_MEM_STATS_DROP: 0x3870, size 0x0020 */
     ci_tlv_u32(&b, 0x1f, mem_offset + 0x2868u);
     ci_tlv_u32(&b, 0x20, mem_offset + 0x0060u);   /* sic: mainline adds mem_offset to the size */
-    ci_tlv_pair(&b, 0x21, mem_offset + 0x3870u, 0x0020u);
+    /* Two TLVs in mainline (ipa_qmi_msg.c: 0x21 hw_stats_drop_base_addr, 0x22 hw_stats_drop_size, both u32);
+       cc28 sent them as one 8-byte 0x21 and the modem answered 0x21 with error 1 (malformed). */
+    ci_tlv_u32(&b, 0x21, mem_offset + 0x3870u);
+    ci_tlv_u32(&b, 0x22, mem_offset + 0x0020u);   /* sic: mainline adds mem_offset to the size */
     return ci_finish(&b);
 }
 /* The server's responses (INDICATION_REGISTER, DRIVER_INIT_COMPLETE): result success. */
