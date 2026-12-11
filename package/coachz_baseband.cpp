@@ -777,6 +777,177 @@ static bool bb_nas_handle_register(const cbq_result &r, const uint8_t *&sdu, uns
     return false;
 }
 
+/* ---- NAS relay (12-11) -----------------------------------------------------------------------------
+ *
+ * cc8..cc10: iOS 27 CommCenter opens 30+ NAS clients; the modem's NAS answered the first ~10 requests of the first
+ * 8 clients and then stopped for good (no answers, no RESUME_TX on its port). breezeczz/unixnu-xigua
+ * (CommCenterNasState.inc, BSD-2-Clause-Patent) gives the reason -- "iOS 27 CommCenter's 16+ concurrent NAS clients
+ * exhaust MPSS QMI_NAS client slots" -- and keeps at most two NAS clients of its own on the modem, one per
+ * subscription. Its source needs a header that is not public (QcomModemServiceState.h), so this is the same design,
+ * reduced: every host NAS request goes out on the owner client of the host client's subscription with a relay
+ * transaction id, and the answer comes back to the host with its own id. Bind Subscription (0x45) and Register
+ * Indications (0x03) are per client on the modem, so they are answered here: 0x45 records the host client's
+ * subscription, 0x03 enables on the owner what any host enabled (never disables). Indications on an owner go to
+ * every host NAS client of that subscription. */
+static uint32_t bb_nas_relay_on = 1;   // fuxi-nas-relay=0 sends every host NAS request on its own client again
+static int bb_nas_owner[2] = { -1, -1 };
+static uint8_t bb_nas_owner_bound[2];
+static uint8_t bb_nas_host_sub[CBQ_MAX_CLIENTS], bb_nas_host_sub_cid[CBQ_MAX_CLIENTS];
+static uint8_t bb_nas_reg_on[2][0x22];
+struct bb_nas_relay_entry { uint16_t relay_txn, host_txn, msg, slot; uint32_t sent_ms; uint8_t used, cid; };
+static struct bb_nas_relay_entry bb_nas_relays[64];
+static uint16_t bb_nas_relay_serial = 0x9000u;
+static uint32_t bb_nas_relayed, bb_nas_relay_answered, bb_nas_relay_expired, bb_nas_relay_unknown, bb_nas_relay_local;
+
+static unsigned bb_nas_sub_of(uint32_t slot)
+{
+  return (slot < CBQ_MAX_CLIENTS && bb_nas_host_sub_cid[slot] == bb_qmux.client[slot].cid) ? bb_nas_host_sub[slot] : 0u;
+}
+
+static uint16_t bb_nas_next_txn(void)
+{
+  if (++bb_nas_relay_serial < 0x9000u) bb_nas_relay_serial = 0x9000u;
+  return bb_nas_relay_serial;
+}
+
+static int bb_nas_owner_get(unsigned sub, const struct cbq_server *nas)
+{
+  if (sub > 1u) return -1;
+  if (bb_nas_owner[sub] < 0) {
+    bb_nas_owner[sub] = cbq_client_alloc(&bb_qmux, CBQ_INTERNAL, CBN_SVC_NAS);
+    if (bb_nas_owner[sub] < 0) return -1;
+    printf("COACHZ nas-relay: owner for subscription %u is slot %d (port 0x%x)\n", sub, bb_nas_owner[sub],
+           CBQ_PORT_BASE + (uint32_t)bb_nas_owner[sub]);
+  }
+  if (!bb_nas_owner_bound[sub]) {
+    // Bind Subscription (0x45), TLV 0x01: 0 primary, 1 secondary; it goes out before anything else on this client.
+    const uint16_t txn = bb_nas_next_txn();
+    const uint8_t bind[11] = { 0, (uint8_t)txn, (uint8_t)(txn >> 8), 0x45, 0, 4, 0, 0x01, 1, 0, (uint8_t)sub };
+    bb_queue_tx(CBQ_PORT_BASE + (uint32_t)bb_nas_owner[sub], nas->node, nas->port, bind, sizeof bind);
+    bb_nas_owner_bound[sub] = 1;
+  }
+  return bb_nas_owner[sub];
+}
+
+static void bb_nas_answer_local(const struct cbq_result &r, const uint8_t *sdu)
+{
+  const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0u, nullptr, 0, bb_out, sizeof bb_out);
+  if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, n);
+  ++bb_nas_relay_local;
+}
+
+static void bb_nas_relay_expire(uint32_t now)
+{
+  for (auto &e : bb_nas_relays)
+    if (e.used && now - e.sent_ms > 30000u) { e.used = 0; ++bb_nas_relay_expired; }
+}
+
+// A host NAS request (type 0). Returns 1 when it was answered here or relayed.
+static int bb_nas_relay_request(const struct cbq_result &r, const uint8_t *sdu)
+{
+  if (r.service != CBN_SVC_NAS || r.len < 7 || r.len > 1024u || sdu[0] != 0 || cbd_rd16(sdu + 5) != r.len - 7) return 0;
+  const struct cbq_server *nas = cbq_server_find(&bb_qmux, CBN_SVC_NAS);
+  const uint32_t slot = r.local_port - CBQ_PORT_BASE;
+  if (!nas || slot >= CBQ_MAX_CLIENTS) return 0;
+  const uint32_t message = cbd_rd16(sdu + 3);
+  if (message == 0x45u) {
+    uint32_t len = 0;
+    const uint8_t *v = cbd_find(sdu, r.len, 0x01u, &len);
+    bb_nas_host_sub[slot] = (v && len == 1u && v[0] == 1u) ? 1u : 0u;
+    bb_nas_host_sub_cid[slot] = r.cid;
+    bb_nas_answer_local(r, sdu);
+    static unsigned binds;
+    if (binds++ < 24) printf("COACHZ nas-relay: cid %u bound to subscription %u (answered here)\n", r.cid, bb_nas_host_sub[slot]);
+    return 1;
+  }
+  const unsigned sub = bb_nas_sub_of(slot);
+  const int owner = bb_nas_owner_get(sub, nas);
+  if (owner < 0) return 0;
+  const uint32_t now = bb_now_ms();
+  bb_nas_relay_expire(now);
+  if (message == 0x03u) {
+    // Enable on the owner what this host enables and the owner does not have yet; standard TLVs only.
+    uint8_t req[96];
+    uint32_t used = 7;
+    for (uint32_t at = 7; at + 3u <= r.len;) {
+      const uint32_t type = sdu[at], size = cbd_rd16(sdu + at + 1);
+      if (at + 3u + size > r.len) break;
+      const uint8_t *v = sdu + at + 3;
+      const bool standard = (type >= 0x10u && type <= 0x20u && type != 0x11u && type != 0x16u && size == 1u) ||
+                            (type == 0x21u && size == 2u);
+      if (standard && v[0] && !bb_nas_reg_on[sub][type] && used + 3u + size <= sizeof req) {
+        memcpy(req + used, sdu + at, 3u + size);
+        used += 3u + size;
+        bb_nas_reg_on[sub][type] = 1;
+      }
+      at += 3u + size;
+    }
+    if (used > 7u) {
+      const uint16_t txn = bb_nas_next_txn();
+      req[0] = 0; req[1] = (uint8_t)txn; req[2] = (uint8_t)(txn >> 8); req[3] = 0x03; req[4] = 0;
+      cbq_wr16(req + 5, used - 7u);
+      bb_queue_tx(CBQ_PORT_BASE + (uint32_t)owner, nas->node, nas->port, req, used);
+      printf("COACHZ nas-relay: owner %u registers %u more indication TLV(s) for cid %u\n", sub, (used - 7u) / 4u, r.cid);
+    }
+    bb_nas_answer_local(r, sdu);
+    return 1;
+  }
+  struct bb_nas_relay_entry *e = nullptr;
+  for (auto &x : bb_nas_relays) if (!x.used) { e = &x; break; }
+  if (!e) {   // all 64 in flight: the oldest gives way
+    e = &bb_nas_relays[0];
+    for (auto &x : bb_nas_relays) if (x.sent_ms < e->sent_ms) e = &x;
+    ++bb_nas_relay_expired;
+  }
+  static uint8_t copy[1024];
+  memcpy(copy, sdu, r.len);
+  const uint16_t txn = bb_nas_next_txn();
+  copy[1] = (uint8_t)txn; copy[2] = (uint8_t)(txn >> 8);
+  *e = { txn, (uint16_t)cbd_rd16(sdu + 1), (uint16_t)message, (uint16_t)slot, now, 1, r.cid };
+  bb_queue_tx(CBQ_PORT_BASE + (uint32_t)owner, nas->node, nas->port, copy, r.len);
+  ++bb_nas_relayed;
+  return 1;
+}
+
+// What an owner client received. Returns 1 when dst_port is an owner's.
+static int bb_nas_owner_rx(uint32_t dst_port, uint32_t node, const uint8_t *sdu, uint32_t size)
+{
+  unsigned sub = 2;
+  for (unsigned i = 0; i < 2; i++) if (bb_nas_owner[i] >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_nas_owner[i]) sub = i;
+  if (sub > 1u) return 0;
+  if (size < 7u || size > 4096u) return 1;
+  if (sdu[0] == 2u) {
+    const uint16_t txn = (uint16_t)cbd_rd16(sdu + 1);
+    for (auto &e : bb_nas_relays) {
+      if (!e.used || e.relay_txn != txn) continue;
+      e.used = 0;
+      if (e.slot >= CBQ_MAX_CLIENTS || !bb_qmux.client[e.slot].used || bb_qmux.client[e.slot].cid != e.cid) return 1;
+      static uint8_t back[4096];
+      memcpy(back, sdu, size);
+      back[1] = (uint8_t)e.host_txn; back[2] = (uint8_t)(e.host_txn >> 8);
+      const struct cbq_result h = cbq_from_modem(&bb_qmux, CBQ_PORT_BASE + e.slot, node, back, size, bb_out, sizeof bb_out);
+      if (h.kind == CBQ_TO_HOST && h.len) { bb_push(h.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, h.len); ++bb_nas_relay_answered; }
+      return 1;
+    }
+    ++bb_nas_relay_unknown;   // the owner's own Bind / Register Indications answers, or an expired relay
+    static unsigned own;
+    if (own++ < 12) printf("COACHZ nas-relay: owner %u answer msg 0x%x txn 0x%x error %u\n", sub, cbd_rd16(sdu + 3), txn, cbd_error(sdu, size));
+    return 1;
+  }
+  if (sdu[0] == 4u) {
+    uint32_t sent = 0;
+    for (uint32_t i = 0; i < CBQ_MAX_CLIENTS; i++) {
+      const struct cbq_client *c = &bb_qmux.client[i];
+      if (!c->used || c->service != CBN_SVC_NAS || c->channel == CBQ_INTERNAL || bb_nas_sub_of(i) != sub) continue;
+      const struct cbq_result h = cbq_from_modem(&bb_qmux, CBQ_PORT_BASE + i, node, sdu, size, bb_out, sizeof bb_out);
+      if (h.kind == CBQ_TO_HOST && h.len) { bb_push(h.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, h.len); ++sent; }
+    }
+    static unsigned inds;
+    if (inds++ < 24) printf("COACHZ nas-relay: owner %u indication 0x%x to %u host clients\n", sub, cbd_rd16(sdu + 3), sent);
+  }
+  return 1;
+}
+
 // A request for the modem, with the data port named as this modem has it.
 static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
 {
@@ -808,6 +979,7 @@ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
       if (kept++<16) printf("COACHZ baseband: iOS 27 NAS request kept from MPSS message=%x bytes=%u\n",message,r.len);
       return;
     }
+    if (bb_nas_relay_on && bb_nas_relay_request(r, sdu)) return;
     const uint8_t *reg = sdu;
     unsigned reg_len = r.len;
     if (bb_nas_handle_register(r, reg, reg_len)) return;
@@ -2192,6 +2364,8 @@ extern "C" void coachz_baseband_configure(int (*send)(uint32_t, uint32_t, uint32
     if (PE_parse_boot_argn("sheng-bb-lpm", &once, sizeof once) && once) bb_lpm_once = 1;
     uint32_t esim = 0;
     if (PE_parse_boot_argn("coachz-esim", &esim, sizeof esim) && esim) bb_esim_enabled = 1;
+    uint32_t relay = 1;
+    if (PE_parse_boot_argn("fuxi-nas-relay", &relay, sizeof relay)) bb_nas_relay_on = relay ? 1u : 0u;
     printf("COACHZ baseband: the eSIM branch is %s (boot-arg coachz-esim%s)\n",
            bb_esim_enabled ? "on" : "off, UIM passes through to the modem", bb_esim_enabled ? "" : " unset");
   }
@@ -2355,7 +2529,9 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
   }
   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
-    if (bb_ssctl_slot >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_ssctl_slot &&
+    if (r.service == CBN_SVC_NAS && bb_nas_owner_rx(dst_port, src_node, static_cast<const uint8_t *>(body), size)) {
+      /* a relayed NAS answer or indication (bb_nas_relay_request) */
+    } else if (bb_ssctl_slot >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_ssctl_slot &&
         r.service == CBS_SVC_SSCTL) {
       // The modem's answer to the failure reason request.
       const uint8_t *sdu = static_cast<const uint8_t *>(body);
