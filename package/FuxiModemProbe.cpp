@@ -294,6 +294,10 @@ struct Owner {
     bool smem_ready, smem_locked, ipcc_ready, rsc_ready, glink_started, glink_up, fatal, handover;
     /* The modem's SMP2P entries are dumped once, when they first arrive. */
     bool smp2p_dumped;
+    /* Zeroed storage, no constructor: ipa_smp2p_on says the entry exists. */
+    bool ipa_smp2p_on, ipa_smp2p_seen;
+    int ipa_smp2p_out;
+    uint32_t ipa_smp2p_in_last;
     /* Whether the modem's crash reason has already been read, so it is read once and not every second. */
     bool crash_reason_read;
     bool modem_reset, dtb_reset;
@@ -1194,6 +1198,16 @@ void serviceSmp2p()
     }
     uint32_t value = 0, changed = 0;
     if (qcom_smp2p_service(&gOwner.smp2p, "slave-kernel", &value, &changed)) kickSmp2p();
+    if (gOwner.ipa_smp2p_on && gOwner.smp2p.in) {
+        /* The modem's side of the IPA pair: bit 0 clock query, bit 1 setup ready (ipa_smp2p.c). Logged when it moves. */
+        const int in = qcom_smp2p_find_in(&gOwner.smp2p, "ipa");
+        const uint32_t now = in >= 0 ? qcom_smp2p_in_value(&gOwner.smp2p, in) : 0xffffffffu;
+        if (!gOwner.ipa_smp2p_seen || now != gOwner.ipa_smp2p_in_last) {
+            gOwner.ipa_smp2p_seen = true;
+            printf("FUXI_MODEM: the modem's ipa smp2p entry %d is 0x%x\n", in, now);
+            gOwner.ipa_smp2p_in_last = now;
+        }
+    }
     gOwner.smp2p_ready = value;
     /* The modem's fatal bit is bit 0 and its ready bit is bit 1, the same numbering the ADSP uses on the same
      * kind of SMP2P pair. */
@@ -1671,6 +1685,20 @@ int stepSmp2p()
     if (!out) return -2;
     qcom_smp2p_init_out(&gOwner.smp2p, reinterpret_cast<volatile uint32_t *>(out), 0, kModemPid);
     if (qcom_smp2p_add_entry(&gOwner.smp2p, "master-kernel") < 0) return -22;
+    /* 12-11: the IPA's SMP2P pair (Linux sm8550.dtsi smp2p-modem: ipa-ap-to-modem and ipa-modem-to-ap, both entry
+       "ipa"; ipa_smp2p.c). The AP answers the modem's clock query with bit 0 "clock enabled valid" and bit 1 "clock
+       enabled". cc29: a well-formed INIT_MODEM_DRIVER (0x21) was never answered; the AP never had this entry. The
+       IPA clock is voted on before this step, so both bits are set up front. fuxi-ipa-smp2p=1 turns it on. */
+    {
+        uint32_t want = 0;
+        if (PE_parse_boot_argn("fuxi-ipa-smp2p", &want, sizeof want) && want) {
+            const int ipa = qcom_smp2p_add_entry(&gOwner.smp2p, "ipa");
+            if (ipa >= 0) qcom_smp2p_update(&gOwner.smp2p, ipa, 0x3u, 0x3u);
+            gOwner.ipa_smp2p_out = ipa;
+            gOwner.ipa_smp2p_on = ipa >= 0;
+            printf("FUXI_MODEM: the ipa smp2p entry is %d, clock enabled and valid\n", ipa);
+        }
+    }
     return 0;
 }
 
