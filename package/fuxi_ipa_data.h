@@ -23,13 +23,17 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void *IOMallocContiguous(vm_size_t size, vm_size_t alignment, uint64_t *physicalAddress);
 extern int PE_parse_boot_argn(const char *, void *, int);
 
-/* SM8550 IPA v5.5 AP<->Modem data endpoints (Xiaomi SM8550 kalama_ipa_utils.c:5196,5308 & xigua) */
+/* SM8550 IPA v5.5 AP endpoints (Xiaomi SM8550 kalama_ipa_utils.c:5196,5308 & ipa_data-v5.5.c) */
 #define FUXI_IPA_V55_TX_CH      11u  /* IPA_CLIENT_APPS_WAN_PROD channel_id */
 #define FUXI_IPA_V55_TX_EP      2u   /* IPA_CLIENT_APPS_WAN_PROD endpoint_id */
 #define FUXI_IPA_V55_RX_CH      1u   /* IPA_CLIENT_APPS_WAN_CONS channel_id */
 #define FUXI_IPA_V55_RX_EP      24u  /* IPA_CLIENT_APPS_WAN_CONS endpoint_id (ep 23 is COAL_CONS ch 4) */
+#define FUXI_IPA_V55_CMD_CH     12u  /* IPA_ENDPOINT_AP_COMMAND_TX channel_id */
+#define FUXI_IPA_V55_CMD_EP     14u  /* IPA_ENDPOINT_AP_COMMAND_TX endpoint_id */
+#define FUXI_IPA_V55_LAN_RX_EP  16u  /* IPA_ENDPOINT_AP_LAN_RX endpoint_id (DMA/default route dest) */
 #define FUXI_IPA_V55_TX_EV      0u   /* AP event ring 0 for TX */
 #define FUXI_IPA_V55_RX_EV      1u   /* AP event ring 1 for RX */
+#define FUXI_IPA_V55_CMD_EV     2u   /* AP event ring 2 for COMMAND_TX */
 
 /* GSI v5.0 AP EE (GSI_EE_AP = 0) register offsets from 0x03E04000 (gsi_reg-v5.0.c) */
 #define FUXI_GSI_CH_CNTXT_0(c)    (0x14000u + 0x80u * (c)) /* gsi_reg-v5.0.c:29 */
@@ -55,16 +59,32 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 #define FUXI_GSI_ERROR_LOG         0x25240u                /* gsi_reg-v5.0.c:248 */
 #define FUXI_GSI_ERROR_LOG_CLR     0x25244u                /* gsi_reg-v5.0.c:250 */
 
-/* IPA v5.5 endpoint register offsets from 0x03F40000 (ipa_reg-v5.5.c:325-452) */
-#define FUXI_IPA_ENDP_CFG(ep)      (0x1008u + 0x80u * (ep))
-#define FUXI_IPA_ENDP_HDR(ep)      (0x1010u + 0x80u * (ep))
-#define FUXI_IPA_ENDP_HDR_EXT(ep)  (0x1014u + 0x80u * (ep))
-#define FUXI_IPA_ENDP_HDR_MMASK(ep)(0x1018u + 0x80u * (ep))
-#define FUXI_IPA_ENDP_MODE(ep)     (0x1020u + 0x80u * (ep))
-#define FUXI_IPA_ENDP_AGGR(ep)     (0x1024u + 0x80u * (ep))
-#define FUXI_IPA_ENDP_RSRC_GRP(ep) (0x1038u + 0x80u * (ep))
-#define FUXI_IPA_ENDP_SEQ(ep)      (0x103cu + 0x80u * (ep))
-#define FUXI_IPA_ENDP_STATUS(ep)   (0x1040u + 0x80u * (ep))
+/* IPA v5.5 global & endpoint register offsets from 0x03F40000 (ipa_reg-v5.5.c) */
+#define FUXI_IPA_REG_ROUTE              0x0054u /* ROUTE_DEF_PIPE[7:0], ROUTE_FRAG_DEF_PIPE[15:8] */
+#define FUXI_IPA_REG_SHARED_MEM_SIZE    0x005cu /* MEM_SIZE[15:0], MEM_BADDR[31:16] (8-byte units) */
+#define FUXI_IPA_REG_CACHE_FLUSH        0x0404u /* FILT_ROUT_CACHE_FLUSH: ROUTER=BIT(0), FILTER=BIT(4) */
+#define FUXI_IPA_ENDP_CFG(ep)           (0x1008u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_NAT(ep)           (0x100cu + 0x80u * (ep))
+#define FUXI_IPA_ENDP_HDR(ep)           (0x1010u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_HDR_EXT(ep)       (0x1014u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_HDR_MMASK(ep)     (0x1018u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_MODE(ep)          (0x1020u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_AGGR(ep)          (0x1024u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_DEAGGR(ep)        (0x1034u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_RSRC_GRP(ep)      (0x1038u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_SEQ(ep)           (0x103cu + 0x80u * (ep))
+#define FUXI_IPA_ENDP_STATUS(ep)        (0x1040u + 0x80u * (ep))
+#define FUXI_IPA_ENDP_FILTER_CACHE(ep)  (0x105cu + 0x80u * (ep))
+#define FUXI_IPA_ENDP_ROUTER_CACHE(id)  (0x1060u + 0x80u * (id))
+
+/* IPA immediate command opcodes (ipa_cmd.h) */
+#define FUXI_IPA_CMD_V4_FILTER_INIT     0x03u
+#define FUXI_IPA_CMD_V6_FILTER_INIT     0x04u
+#define FUXI_IPA_CMD_V4_ROUTING_INIT    0x07u
+#define FUXI_IPA_CMD_V6_ROUTING_INIT    0x08u
+#define FUXI_IPA_CMD_HDR_INIT_LOCAL     0x09u
+#define FUXI_IPA_CMD_REGISTER_WRITE     0x0cu
+#define FUXI_IPA_CMD_DMA_SHARED_MEM     0x13u
 
 /* Ring sizing: power of 2, 16-byte TRE/event elements (gsi_trans.c:74, gsi.c:103) */
 #define FUXI_IPA_RING_COUNT 16u  /* data2: 64 (260 KiB) could not be allocated */
@@ -92,13 +112,16 @@ struct fuxi_ipa_data_state {
     vm_offset_t gsi_reg;
     uint8_t *dma_virt;
     uint64_t dma_phys;
-    struct fuxi_gsi_tre   *tx_tre, *rx_tre;
-    struct fuxi_gsi_event *tx_ev,  *rx_ev;
+    struct fuxi_gsi_tre   *tx_tre, *rx_tre, *cmd_tre;
+    struct fuxi_gsi_event *tx_ev,  *rx_ev,  *cmd_ev;
     uint64_t tx_tre_pa, rx_tre_pa, tx_ev_pa, rx_ev_pa;
+    uint64_t cmd_tre_pa, cmd_ev_pa, cmd_pl_pa, table_pa, zero_pa;
+    uint8_t *cmd_pl, *table_va, *zero_va;
     uint8_t *tx_bufs, *rx_bufs;
     uint64_t tx_bufs_pa, rx_bufs_pa;
     uint32_t tx_prod, tx_ev_cons;
     uint32_t rx_prod, rx_ev_cons;
+    uint32_t cmd_prod, cmd_ev_cons;
     uint64_t tx_ok, rx_ok, rx_frames, tx_err;
     uint8_t  ready, tried, allocated;
 };
@@ -242,6 +265,194 @@ static int fuxi_gsi_start(vm_offset_t gsi, uint32_t ch)
     return 0;
 }
 
+/* Submit `count` immediate commands (1..15) on AP_COMMAND_TX (ch 12) and wait on ev 2. */
+struct fuxi_ipa_immd_cmd {
+    uint16_t opcode;
+    uint8_t  len;
+    uint8_t  payload[24];
+};
+
+static int fuxi_ipa_cmd_run(const struct fuxi_ipa_immd_cmd *cmds, unsigned count)
+{
+    if (!count || count >= FUXI_IPA_RING_COUNT) return -1;
+    const vm_offset_t gsi = fuxi_ipa_dp.gsi_reg;
+    const uint32_t first = fuxi_ipa_dp.cmd_prod;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t idx = (first + i) & (FUXI_IPA_RING_COUNT - 1u);
+        uint8_t *pl = fuxi_ipa_dp.cmd_pl + (size_t)idx * 32u;
+        memset(pl, 0, 32u);
+        memcpy(pl, cmds[i].payload, cmds[i].len);
+        fuxi_dp_dcache_clean(pl, 32u);
+
+        fuxi_ipa_dp.cmd_tre[idx].addr = fuxi_ipa_dp.cmd_pl_pa + (uint64_t)idx * 32u;
+        fuxi_ipa_dp.cmd_tre[idx].len_opcode = cmds[i].opcode;
+        fuxi_ipa_dp.cmd_tre[idx].reserved = 0;
+        /* GSI_RE_IMMD_CMD = 3 (bits 23:16); last TRE has IEOT(1<<9)|BEI(1<<10), others CHAIN(1<<0) */
+        const int last = (i + 1u == count);
+        fuxi_ipa_dp.cmd_tre[idx].flags = (3u << 16) | (last ? ((1u << 9) | (1u << 10)) : 1u);
+        fuxi_dp_dcache_clean(&fuxi_ipa_dp.cmd_tre[idx], sizeof(struct fuxi_gsi_tre));
+    }
+    fuxi_ipa_dp.cmd_prod = (first + count) & (FUXI_IPA_RING_COUNT - 1u);
+    const uint64_t db = fuxi_ipa_dp.cmd_tre_pa + (uint64_t)fuxi_ipa_dp.cmd_prod * 16u;
+    fuxi_dp_wr(gsi, FUXI_GSI_CH_DOORBELL_0(FUXI_IPA_V55_CMD_CH), (uint32_t)db);
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    const uint32_t want_tre = (first + count - 1u) & (FUXI_IPA_RING_COUNT - 1u);
+    const uint32_t ev_base = (uint32_t)fuxi_ipa_dp.cmd_ev_pa;
+    const uint32_t tre_base = (uint32_t)fuxi_ipa_dp.cmd_tre_pa;
+    for (unsigned tries = 0; tries < 40000u; ++tries) {
+        const uint32_t hw = fuxi_dp_rd(gsi, FUXI_GSI_EV_CNTXT_4(FUXI_IPA_V55_CMD_EV));
+        const uint32_t hw_idx = hw ? (((hw - ev_base) / 16u) & (FUXI_IPA_RING_COUNT - 1u))
+                                   : fuxi_ipa_dp.cmd_ev_cons;
+        int done = 0;
+        while (fuxi_ipa_dp.cmd_ev_cons != hw_idx) {
+            const uint32_t ei = fuxi_ipa_dp.cmd_ev_cons;
+            struct fuxi_gsi_event *ev = &fuxi_ipa_dp.cmd_ev[ei];
+            fuxi_dp_dcache_clean(ev, sizeof *ev);
+            const uint32_t tre_idx = ((uint32_t)ev->xfer_ptr - tre_base) / 16u;
+            if (ev->chid == FUXI_IPA_V55_CMD_CH && (tre_idx & (FUXI_IPA_RING_COUNT - 1u)) == want_tre)
+                done = 1;
+            fuxi_ipa_dp.cmd_ev_cons = (ei + 1u) & (FUXI_IPA_RING_COUNT - 1u);
+            const uint64_t ev_db = fuxi_ipa_dp.cmd_ev_pa + (uint64_t)ei * 16u;
+            fuxi_dp_wr(gsi, FUXI_GSI_EV_DOORBELL_0(FUXI_IPA_V55_CMD_EV), (uint32_t)ev_db);
+        }
+        if (done) return 0;
+        for (volatile unsigned d = 0; d < 200u; ++d) {}
+    }
+    printf("FUXI_MODEM: ipa-data cmd timeout (n=%u op0=%#x) ch12=%#x ev2_wp=%#x err=%#x\n",
+           count, cmds[0].opcode,
+           fuxi_dp_rd(gsi, FUXI_GSI_CH_CNTXT_0(FUXI_IPA_V55_CMD_CH)),
+           fuxi_dp_rd(gsi, FUXI_GSI_EV_CNTXT_4(FUXI_IPA_V55_CMD_EV)),
+           fuxi_dp_rd(gsi, FUXI_GSI_ERROR_LOG));
+    return -2;
+}
+
+static inline void fuxi_ipa_le16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static inline void fuxi_ipa_le32(uint8_t *p, uint32_t v) { fuxi_ipa_le16(p, (uint16_t)v); fuxi_ipa_le16(p + 2, (uint16_t)(v >> 16)); }
+static inline void fuxi_ipa_le64(uint8_t *p, uint64_t v) { fuxi_ipa_le32(p, (uint32_t)v); fuxi_ipa_le32(p + 4, (uint32_t)(v >> 32)); }
+
+static struct fuxi_ipa_immd_cmd fuxi_ipa_mk_table_init(uint16_t opcode, uint32_t mem_off,
+                                                       uint32_t nh_off, uint32_t nh_sz, uint64_t nh_pa,
+                                                       uint32_t h_off, uint32_t h_sz, uint64_t h_pa)
+{
+    struct fuxi_ipa_immd_cmd c;
+    memset(&c, 0, sizeof c);
+    c.opcode = opcode;
+    c.len = 24u;
+    const uint64_t flags = ((uint64_t)(h_sz & 0xfffu)) |
+                           ((uint64_t)((mem_off + h_off) & 0xffffu) << 12) |
+                           ((uint64_t)(nh_sz & 0xfffu) << 28) |
+                           ((uint64_t)((mem_off + nh_off) & 0xffffu) << 40);
+    fuxi_ipa_le64(c.payload + 0u, h_pa);
+    fuxi_ipa_le64(c.payload + 8u, flags);
+    fuxi_ipa_le64(c.payload + 16u, nh_pa);
+    return c;
+}
+
+static struct fuxi_ipa_immd_cmd fuxi_ipa_mk_dma_smem(uint32_t mem_off, uint32_t off, uint16_t sz, uint64_t sys_pa)
+{
+    struct fuxi_ipa_immd_cmd c;
+    memset(&c, 0, sizeof c);
+    c.opcode = FUXI_IPA_CMD_DMA_SHARED_MEM;
+    c.len = 16u;
+    fuxi_ipa_le16(c.payload + 2u, sz);
+    fuxi_ipa_le16(c.payload + 4u, (uint16_t)(mem_off + off));
+    fuxi_ipa_le16(c.payload + 6u, 0u); /* direction 0 = toward IPA */
+    fuxi_ipa_le64(c.payload + 8u, sys_pa);
+    return c;
+}
+
+/* Mainline ipa_setup() middle: AP_COMMAND_TX (ep 14 / ch 12) + HDR_INIT_LOCAL + ipa_table_setup + cache_cfg + ROUTE */
+static int fuxi_ipa_table_setup(void)
+{
+    const vm_offset_t r = fuxi_ipa_dp.ipa_reg;
+    const vm_offset_t gsi = fuxi_ipa_dp.gsi_reg;
+    const uint32_t smem = fuxi_dp_rd(r, FUXI_IPA_REG_SHARED_MEM_SIZE);
+    const uint32_t mem_off = 8u * (smem >> 16);
+    if (smem == 0u || smem == 0xffffffffu || mem_off + 0x1b40u > 0xffffu) {
+        printf("FUXI_MODEM: ipa-data table skip: bad SHARED_MEM_SIZE=%#x\n", smem);
+        return -1;
+    }
+
+    /* 1. Program AP_COMMAND_TX (ep 14): IPA_DMA(3) -> AP_LAN_RX(16), IPA_SEQ_DMA(0), SRC_UL(0) */
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_RSRC_GRP(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_CFG(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_NAT(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_HDR(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_HDR_EXT(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_MODE(FUXI_IPA_V55_CMD_EP), 3u | (FUXI_IPA_V55_LAN_RX_EP << 4));
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_AGGR(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_DEAGGR(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_SEQ(FUXI_IPA_V55_CMD_EP), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_STATUS(FUXI_IPA_V55_CMD_EP), 0u);
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    /* 2. Allocate and start AP_COMMAND_TX (ch 12, ev 2, tlv 20) */
+    int rc = fuxi_gsi_setup_pair(gsi, FUXI_IPA_V55_CMD_CH, FUXI_IPA_V55_CMD_EV, 1, 20u,
+                                 fuxi_ipa_dp.cmd_tre_pa, fuxi_ipa_dp.cmd_ev_pa);
+    if (rc) { printf("FUXI_MODEM: ipa-data cmd ch12 alloc=%d\n", rc); return rc; }
+    rc = fuxi_gsi_start(gsi, FUXI_IPA_V55_CMD_CH);
+    if (rc) { printf("FUXI_MODEM: ipa-data cmd ch12 start=%d\n", rc); return rc; }
+
+    /* 3. Populate 128-byte-aligned table area (ipa_table.c:743-759, IPA v5.0+ bitmap NOT shifted):
+       qword[0] = 0 (zero rule); qword[1] = filtered bitmap (ep 2, 12, 15 = 0x9004); qword[2..20] = table_pa. */
+    const uint64_t filtered = (1ull << 2) | (1ull << 12) | (1ull << 15);
+    fuxi_ipa_le64(fuxi_ipa_dp.table_va + 0u, 0ull);
+    fuxi_ipa_le64(fuxi_ipa_dp.table_va + 8u, filtered);
+    for (uint32_t i = 0; i < 19u; ++i)
+        fuxi_ipa_le64(fuxi_ipa_dp.table_va + 16u + 8u * i, fuxi_ipa_dp.table_pa);
+    fuxi_dp_dcache_clean(fuxi_ipa_dp.table_va, 256u);
+
+    /* 4. HDR_INIT_LOCAL (MODEM_HEADER 0x1708 + AP_HEADER 0x1948, total 0x420) */
+    struct fuxi_ipa_immd_cmd hdr;
+    memset(&hdr, 0, sizeof hdr);
+    hdr.opcode = FUXI_IPA_CMD_HDR_INIT_LOCAL;
+    hdr.len = 16u;
+    fuxi_ipa_le64(hdr.payload + 0u, fuxi_ipa_dp.zero_pa);
+    fuxi_ipa_le32(hdr.payload + 8u, (0x420u & 0xfffu) | (((mem_off + 0x1708u) & 0xffffu) << 12));
+    rc = fuxi_ipa_cmd_run(&hdr, 1u);
+    if (rc) { printf("FUXI_MODEM: ipa-data HDR_INIT_LOCAL rc=%d\n", rc); return rc; }
+
+    /* 5. ipa_table_setup (8 TREs): V4/V6 route (0x98 = 19 entries) + V4/V6 filter (0x20 = bitmap+3) + zero tails (0x58) */
+    const uint64_t flt_pa = fuxi_ipa_dp.table_pa + 8u;
+    const uint64_t rt_pa  = fuxi_ipa_dp.table_pa + 16u;
+    struct fuxi_ipa_immd_cmd tbl[8];
+    tbl[0] = fuxi_ipa_mk_table_init(FUXI_IPA_CMD_V4_ROUTING_INIT, mem_off, 0x1528u, 0x98u, rt_pa, 0x1488u, 0x98u, rt_pa);
+    tbl[1] = fuxi_ipa_mk_table_init(FUXI_IPA_CMD_V6_ROUTING_INIT, mem_off, 0x1668u, 0x98u, rt_pa, 0x15c8u, 0x98u, rt_pa);
+    tbl[2] = fuxi_ipa_mk_table_init(FUXI_IPA_CMD_V4_FILTER_INIT,  mem_off, 0x1308u, 0x20u, flt_pa, 0x1288u, 0x20u, flt_pa);
+    tbl[3] = fuxi_ipa_mk_dma_smem(mem_off, 0x1308u + 0x20u, 0x58u, fuxi_ipa_dp.zero_pa);
+    tbl[4] = fuxi_ipa_mk_dma_smem(mem_off, 0x1288u + 0x20u, 0x58u, fuxi_ipa_dp.zero_pa);
+    tbl[5] = fuxi_ipa_mk_table_init(FUXI_IPA_CMD_V6_FILTER_INIT,  mem_off, 0x1408u, 0x20u, flt_pa, 0x1388u, 0x20u, flt_pa);
+    tbl[6] = fuxi_ipa_mk_dma_smem(mem_off, 0x1408u + 0x20u, 0x58u, fuxi_ipa_dp.zero_pa);
+    tbl[7] = fuxi_ipa_mk_dma_smem(mem_off, 0x1388u + 0x20u, 0x58u, fuxi_ipa_dp.zero_pa);
+    rc = fuxi_ipa_cmd_run(tbl, 8u);
+    if (rc) { printf("FUXI_MODEM: ipa-data table_setup rc=%d\n", rc); return rc; }
+
+    /* 6. Zero filter/router cache cfg (ipa_table_config) + flush cache + set default ROUTE -> AP_LAN_RX (16) */
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_FILTER_CACHE(2u), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_FILTER_CACHE(12u), 0u);
+    fuxi_dp_wr(r, FUXI_IPA_ENDP_FILTER_CACHE(15u), 0u);
+    for (uint32_t id = 0; id < 19u; ++id) fuxi_dp_wr(r, FUXI_IPA_ENDP_ROUTER_CACHE(id), 0u);
+    const uint32_t old_route = fuxi_dp_rd(r, FUXI_IPA_REG_ROUTE);
+    const uint32_t new_route = FUXI_IPA_V55_LAN_RX_EP | (FUXI_IPA_V55_LAN_RX_EP << 8);
+    fuxi_dp_wr(r, FUXI_IPA_REG_ROUTE, new_route);
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    struct fuxi_ipa_immd_cmd fl;
+    memset(&fl, 0, sizeof fl);
+    fl.opcode = FUXI_IPA_CMD_REGISTER_WRITE; /* clear_option=0 (hps) */
+    fl.len = 16u;
+    fuxi_ipa_le16(fl.payload + 0u, 0u);
+    fuxi_ipa_le16(fl.payload + 2u, (uint16_t)FUXI_IPA_REG_CACHE_FLUSH);
+    fuxi_ipa_le32(fl.payload + 4u, 0x11u); /* ROUTER_CACHE | FILTER_CACHE */
+    fuxi_ipa_le32(fl.payload + 8u, 0x11u);
+    rc = fuxi_ipa_cmd_run(&fl, 1u);
+
+    printf("FUXI_MODEM: ipa-data table setup rc=%d mem_off=%#x ROUTE %#x->%#x\n",
+           rc, mem_off, old_route, fuxi_dp_rd(r, FUXI_IPA_REG_ROUTE));
+    return rc;
+}
+
 static void fuxi_ipa_data_setup(void)
 {
     const int mode = fuxi_ipa_data_wanted();
@@ -257,8 +468,8 @@ static void fuxi_ipa_data_setup(void)
         printf("FUXI_MODEM: ipa-data skipped: GSI_STATUS=0\n");
         return;
     }
-    /* Single contiguous DMA slab: 4 rings (4*1KB = 4KB) + 64 TX bufs (128KB) + 64 RX bufs (128KB) = 260KB */
-    const size_t total = 4096u + 2u * FUXI_IPA_RING_COUNT * FUXI_IPA_BUF_BYTES;
+    /* Single contiguous DMA slab: 4KB data rings + 4KB cmd/table/zero + 16 TX bufs (32KB) + 16 RX bufs (32KB) = 72KB */
+    const size_t total = 8192u + 2u * FUXI_IPA_RING_COUNT * FUXI_IPA_BUF_BYTES;
     fuxi_ipa_dp.dma_virt = (uint8_t *)fuxi_ipa_dma_alloc(total, &fuxi_ipa_dp.dma_phys);
     if (!fuxi_ipa_dp.dma_virt) {
         printf("FUXI_MODEM: ipa-data dma alloc(%zu) failed\n", total);
@@ -267,16 +478,26 @@ static void fuxi_ipa_data_setup(void)
     memset(fuxi_ipa_dp.dma_virt, 0, total);
     fuxi_dp_dcache_clean(fuxi_ipa_dp.dma_virt, total);
 
-    fuxi_ipa_dp.tx_tre    = (struct fuxi_gsi_tre   *)(fuxi_ipa_dp.dma_virt + 0x000u);
-    fuxi_ipa_dp.tx_tre_pa = fuxi_ipa_dp.dma_phys + 0x000u;
-    fuxi_ipa_dp.rx_tre    = (struct fuxi_gsi_tre   *)(fuxi_ipa_dp.dma_virt + 0x400u);
-    fuxi_ipa_dp.rx_tre_pa = fuxi_ipa_dp.dma_phys + 0x400u;
-    fuxi_ipa_dp.tx_ev     = (struct fuxi_gsi_event *)(fuxi_ipa_dp.dma_virt + 0x800u);
-    fuxi_ipa_dp.tx_ev_pa  = fuxi_ipa_dp.dma_phys + 0x800u;
-    fuxi_ipa_dp.rx_ev     = (struct fuxi_gsi_event *)(fuxi_ipa_dp.dma_virt + 0xc00u);
-    fuxi_ipa_dp.rx_ev_pa  = fuxi_ipa_dp.dma_phys + 0xc00u;
-    fuxi_ipa_dp.tx_bufs    = fuxi_ipa_dp.dma_virt + 0x1000u;
-    fuxi_ipa_dp.tx_bufs_pa = fuxi_ipa_dp.dma_phys + 0x1000u;
+    fuxi_ipa_dp.tx_tre     = (struct fuxi_gsi_tre   *)(fuxi_ipa_dp.dma_virt + 0x000u);
+    fuxi_ipa_dp.tx_tre_pa  = fuxi_ipa_dp.dma_phys + 0x000u;
+    fuxi_ipa_dp.rx_tre     = (struct fuxi_gsi_tre   *)(fuxi_ipa_dp.dma_virt + 0x400u);
+    fuxi_ipa_dp.rx_tre_pa  = fuxi_ipa_dp.dma_phys + 0x400u;
+    fuxi_ipa_dp.tx_ev      = (struct fuxi_gsi_event *)(fuxi_ipa_dp.dma_virt + 0x800u);
+    fuxi_ipa_dp.tx_ev_pa   = fuxi_ipa_dp.dma_phys + 0x800u;
+    fuxi_ipa_dp.rx_ev      = (struct fuxi_gsi_event *)(fuxi_ipa_dp.dma_virt + 0xc00u);
+    fuxi_ipa_dp.rx_ev_pa   = fuxi_ipa_dp.dma_phys + 0xc00u;
+    fuxi_ipa_dp.cmd_tre    = (struct fuxi_gsi_tre   *)(fuxi_ipa_dp.dma_virt + 0x1000u);
+    fuxi_ipa_dp.cmd_tre_pa = fuxi_ipa_dp.dma_phys + 0x1000u;
+    fuxi_ipa_dp.cmd_ev     = (struct fuxi_gsi_event *)(fuxi_ipa_dp.dma_virt + 0x1100u);
+    fuxi_ipa_dp.cmd_ev_pa  = fuxi_ipa_dp.dma_phys + 0x1100u;
+    fuxi_ipa_dp.cmd_pl     = fuxi_ipa_dp.dma_virt + 0x1200u;
+    fuxi_ipa_dp.cmd_pl_pa  = fuxi_ipa_dp.dma_phys + 0x1200u;
+    fuxi_ipa_dp.table_va   = fuxi_ipa_dp.dma_virt + 0x1400u; /* 1024-byte aligned (>= 128 B) */
+    fuxi_ipa_dp.table_pa   = fuxi_ipa_dp.dma_phys + 0x1400u;
+    fuxi_ipa_dp.zero_va    = fuxi_ipa_dp.dma_virt + 0x1800u; /* 2048 B zero buffer */
+    fuxi_ipa_dp.zero_pa    = fuxi_ipa_dp.dma_phys + 0x1800u;
+    fuxi_ipa_dp.tx_bufs    = fuxi_ipa_dp.dma_virt + 0x2000u;
+    fuxi_ipa_dp.tx_bufs_pa = fuxi_ipa_dp.dma_phys + 0x2000u;
     fuxi_ipa_dp.rx_bufs    = fuxi_ipa_dp.tx_bufs + FUXI_IPA_RING_COUNT * FUXI_IPA_BUF_BYTES;
     fuxi_ipa_dp.rx_bufs_pa = fuxi_ipa_dp.tx_bufs_pa + FUXI_IPA_RING_COUNT * FUXI_IPA_BUF_BYTES;
 
@@ -307,18 +528,20 @@ static void fuxi_ipa_data_setup(void)
     }
 
     fuxi_gsi_dump_hw(fuxi_ipa_dp.gsi_reg, "pre");
-    int rc_tx = 0, rc_rx = 0;
-    if (mode == 1 || mode == 3 || mode == 4 || mode == 5) {
+    int rc_tx = 0, rc_rx = 0, rc_tbl = 0;
+    if (mode == 1 || mode == 3 || mode == 4 || mode == 5 || mode == 7) {
         fuxi_gsi_irq_setup(fuxi_ipa_dp.gsi_reg);
-        if (mode != 5)
+        if (mode == 1 || mode == 7)
+            rc_tbl = fuxi_ipa_table_setup();
+        if (mode != 5 && mode != 7)
             rc_tx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_TX_CH, FUXI_IPA_V55_TX_EV, 1, 25u,
                                         fuxi_ipa_dp.tx_tre_pa, fuxi_ipa_dp.tx_ev_pa);
-        if (mode != 4)
+        if (mode != 4 && mode != 7)
             rc_rx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH, FUXI_IPA_V55_RX_EV, 0, 9u,
                                         fuxi_ipa_dp.rx_tre_pa, fuxi_ipa_dp.rx_ev_pa);
     }
-    printf("FUXI_MODEM: ipa-data mode=%d gsi allocate tx(ch11)=%d rx(ch1)=%d dma=%#llx (before 0x21; start waits for 0x35)\n",
-           mode, rc_tx, rc_rx, (unsigned long long)fuxi_ipa_dp.dma_phys);
+    printf("FUXI_MODEM: ipa-data mode=%d tbl=%d gsi allocate tx(ch11)=%d rx(ch1)=%d dma=%#llx (before 0x21; start waits for 0x35)\n",
+           mode, rc_tbl, rc_tx, rc_rx, (unsigned long long)fuxi_ipa_dp.dma_phys);
     fuxi_ipa_dp.allocated = (mode == 1 && rc_tx == 0 && rc_rx == 0);
 }
 
