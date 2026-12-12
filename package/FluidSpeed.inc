@@ -8,6 +8,7 @@
 // the times by fuxi-fluid-pct (default 60 %, 100 keeps iOS's values) and asks 120 Hz for every such animation.
 //
 // Switch: fuxi-fluid-pct=N (30..100) in the boot arguments; fuxi-fluid-pct=100 turns the time scaling off.
+// fuxi-fluid-rate=1 adds the 120 Hz frame-rate getters (off by default: they crashed SpringBoard in mix9fl).
 #include <QuartzCore/QuartzCore.h>
 #include <mach-o/dyld.h>
 #include <objc/runtime.h>
@@ -25,6 +26,7 @@ static double duration(id self, SEL sel) { return ((double (*)(id, SEL))origDura
 // QuartzCore is not linked into the plugin: build the struct by hand ({minimum, maximum, preferred}).
 static CAFrameRateRange full(id, SEL) { CAFrameRateRange r = {80, 120, 120}; return r; }
 static bool hooked;
+static bool wantRate;   // fuxi-fluid-rate=1: also the 120 Hz frame-rate getters (crashed SpringBoard in mix9fl)
 
 static void swap(Class c, const char *name, IMP mine, IMP *orig) {
     Method m = c ? class_getInstanceMethod(c, sel_registerName(name)) : nullptr;
@@ -43,9 +45,13 @@ static bool hook() {
         swap(fluid, "settlingDuration", (IMP)settling, &origSettling);
         swap(anim, "duration", (IMP)duration, &origDuration);
     }
-    swap(fluid, "frameRateRange", (IMP)full, nullptr);
-    swap(fluid, "preferredFrameRateRange", (IMP)full, nullptr);
-    swap(anim, "preferredFrameRateRange", (IMP)full, nullptr);
+    // mix9fl (12-12): with the three frame-rate getters replaced as well SpringBoard crashed twice at boot and launchd
+    // rebooted userspace (black screen). Frame rates are left to iOS until each getter is tried on its own.
+    if (wantRate) {
+        swap(fluid, "frameRateRange", (IMP)full, nullptr);
+        swap(fluid, "preferredFrameRateRange", (IMP)full, nullptr);
+        swap(anim, "preferredFrameRateRange", (IMP)full, nullptr);
+    }
     hooked = true;
     os_log(OS_LOG_DEFAULT, "fuxi fluid: SpringBoard animations at %d %% time, 120 Hz (hooked)", (int)(scale * 100));
     return true;
@@ -64,6 +70,7 @@ __attribute__((constructor)) static void fuxiFluidSpeed() {
             if (pct >= 30 && pct <= 100) fuxi_fluid::scale = pct / 100.0;
         }
     }
+    fuxi_fluid::wantRate = strstr(args, "fuxi-fluid-rate=1") != nullptr;
     if (fuxi_fluid::hook()) return;
     _dyld_register_func_for_add_image(fuxi_fluid::added);
 }
