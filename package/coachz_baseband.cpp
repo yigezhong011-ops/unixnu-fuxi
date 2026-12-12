@@ -705,6 +705,93 @@ static void bb_data_start(void)
   bb_data_step();
 }
 
+// ------------------------------------------------------------------ one-shot WDS 0x20 dial test (boot-arg fwd=1/2)
+static int bb_wds_dial_slot = -1;
+static uint8_t bb_wds_dial_state; /* 0=idle 1=sent-0xa2 2=sent-0x4d 3=sent-0x20 4=done */
+static uint16_t bb_wds_dial_txn = 0x400u;
+
+static int bb_wds_dial_mode(void)
+{
+  static int mode = -1;
+  if (mode < 0) {
+    uint32_t v = 0;
+    mode = (PE_parse_boot_argn("fwd", &v, sizeof v) && v) ? (int)v : 0;
+  }
+  return mode;
+}
+
+static void bb_wds_dial_send(uint16_t msg, const uint8_t *tlvs, uint32_t tlv_len)
+{
+  const struct cbq_server *wds = cbq_server_find(&bb_qmux, CBD_SVC_WDS);
+  if (!wds || bb_wds_dial_slot < 0 || tlv_len > 120u) return;
+  uint8_t sdu[128];
+  sdu[0] = 0x00u;
+  cbd_wr16(sdu + 1, ++bb_wds_dial_txn);
+  cbd_wr16(sdu + 3, msg);
+  cbd_wr16(sdu + 5, tlv_len);
+  if (tlv_len) memcpy(sdu + 7, tlvs, tlv_len);
+  bb_queue_tx(CBQ_PORT_BASE + (uint32_t)bb_wds_dial_slot, wds->node, wds->port, sdu, 7u + tlv_len);
+}
+
+static void bb_wds_dial_step(void)
+{
+  if (bb_wds_dial_state != 0u || !bb_wds_dial_mode()) return;
+  if (!bb_radio.have_serving || bb_radio.reg_state != CBN_REG_REGISTERED) return;
+  if (bb_data.step != CBD_DONE) return;
+  if (!cbq_server_find(&bb_qmux, CBD_SVC_WDS)) return;
+  if (bb_wds_dial_slot < 0) bb_wds_dial_slot = cbq_client_alloc(&bb_qmux, CBQ_INTERNAL, CBD_SVC_WDS);
+  if (bb_wds_dial_slot < 0) return;
+
+  uint8_t tlvs[32];
+  uint32_t k = 0;
+  k += cbd_tlv_endpoint(tlvs + k, sizeof tlvs - k, 0x10u);
+  const uint8_t mux = 1u;
+  k += cbd_tlv(tlvs + k, sizeof tlvs - k, 0x11u, &mux, 1u);
+  bb_wds_dial_state = 1u;
+  bb_wds_dial_send(CBD_WDS_BIND_MUX_DATA_PORT, tlvs, k);
+  printf("COACHZ wds-dial: registered + DPM/WDA done -> sending WDS 0xa2 bind mux=1 (fwd=%d)\n", bb_wds_dial_mode());
+}
+
+static void bb_wds_dial_answer(const uint8_t *sdu, uint32_t n)
+{
+  if (!cbd_sdu_ok(sdu, n) || sdu[0] != 0x02u) return;
+  const uint16_t msg = cbd_rd16(sdu + 3);
+  const uint32_t err = cbd_error(sdu, n);
+  if (bb_wds_dial_state == 1u && msg == CBD_WDS_BIND_MUX_DATA_PORT) {
+    printf("COACHZ wds-dial: 0xa2 bind mux=1 answer error=%u\n", err);
+    if (err) { bb_wds_dial_state = 4u; return; }
+    uint8_t tlvs[8];
+    const uint8_t fam = 4u;
+    const uint32_t k = cbd_tlv(tlvs, sizeof tlvs, 0x01u, &fam, 1u);
+    bb_wds_dial_state = 2u;
+    bb_wds_dial_send(0x004du, tlvs, k); /* WDS_SET_CLIENT_IP_FAMILY_PREF IPv4 */
+  } else if (bb_wds_dial_state == 2u && msg == 0x004du) {
+    printf("COACHZ wds-dial: 0x4d set IPv4 answer error=%u -> sending one-shot WDS 0x20\n", err);
+    if (err) { bb_wds_dial_state = 4u; return; }
+    uint8_t tlvs[32];
+    uint32_t k = 0;
+    const uint8_t fam = 4u;
+    k += cbd_tlv(tlvs + k, sizeof tlvs - k, 0x19u, &fam, 1u); /* IP Family Preference = IPv4 */
+    if (bb_wds_dial_mode() == 2) {
+      static const uint8_t apn[] = "cmnet";
+      k += cbd_tlv(tlvs + k, sizeof tlvs - k, 0x14u, apn, 5u);
+    }
+    bb_wds_dial_state = 3u;
+    bb_wds_dial_send(0x0020u, tlvs, k); /* WDS_START_NETWORK_INTERFACE */
+  } else if (bb_wds_dial_state == 3u && msg == 0x0020u) {
+    uint32_t h_len = 0, r_len = 0, v_len = 0;
+    const uint8_t *h = cbd_find(sdu, n, 0x01u, &h_len);
+    const uint8_t *r = cbd_find(sdu, n, 0x10u, &r_len);
+    const uint8_t *v = cbd_find(sdu, n, 0x11u, &v_len);
+    printf("COACHZ wds-dial: 0x20 answer error=%u handle=%#x reason_present=%u reason=%u verbose_present=%u type=%u verbose_reason=%u (one-shot done)\n",
+           err, (h && h_len == 4u) ? cbd_rd32(h) : 0u,
+           (unsigned)(r && r_len == 2u), (r && r_len == 2u) ? cbd_rd16(r) : 0u,
+           (unsigned)(v && v_len == 4u), (v && v_len == 4u) ? cbd_rd16(v) : 0u,
+           (v && v_len == 4u) ? cbd_rd16(v + 2) : 0u);
+    bb_wds_dial_state = 4u;
+  }
+}
+
 // WDS is still entirely owned by CommCenter. Observe only wire lifecycle facts, never credentials or addresses.
 static void bb_pdp_note(uint32_t local_port, uint32_t cid, uint32_t channel, const uint8_t *sdu, uint32_t n)
 {
@@ -2655,6 +2742,9 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
       }
     } else if (bb_esim_slot >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_esim_slot) {
       cbe_answer(&bb_esim, static_cast<const uint8_t *>(body), size, bb_now_ms());
+    } else if (bb_wds_dial_slot >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_wds_dial_slot &&
+               r.service == CBD_SVC_WDS) {
+      bb_wds_dial_answer(static_cast<const uint8_t *>(body), size);
     } else if (cbd_answer(&bb_data, r.service, static_cast<const uint8_t *>(body), size)) bb_data_step();
   } else if (r.kind == CBQ_TO_HOST) {
     if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
@@ -2699,6 +2789,7 @@ extern "C" void coachz_baseband_poll(void)
   bb_radio_step();
   bb_radio_again();
   bb_register_step();
+  bb_wds_dial_step();
   bb_esim_step();
   if (bb_lpm_pending == 1) { bb_lpm_pending = 2; bb_lpm_send(); }
   while (bb_tx_count && n < BB_TX) {
