@@ -1078,6 +1078,9 @@ def main():
                 dl_inc = device / 'package/DisplayLinks.inc'
                 if dl_inc.is_file():
                     adapted = adapted + '\n' + dl_inc.read_text()
+                fluid_inc = device / 'package/FluidSpeed.inc'   # fuxi 12-12: SpringBoard fluid animations faster, 120 Hz
+                if fluid_inc.is_file():
+                    adapted = adapted + '\n' + fluid_inc.read_text()
                 restores.append((plugin_mm, text))
                 plugin_mm.write_text(adapted)
 
