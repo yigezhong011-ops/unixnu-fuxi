@@ -23,11 +23,11 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void *IOMallocContiguous(vm_size_t size, vm_size_t alignment, uint64_t *physicalAddress);
 extern int PE_parse_boot_argn(const char *, void *, int);
 
-/* SM8550 IPA v5.5 AP<->Modem data endpoints (ipa_data-v5.5.c:110-157) */
-#define FUXI_IPA_V55_TX_CH      11u  /* IPA_ENDPOINT_AP_MODEM_TX channel_id */
-#define FUXI_IPA_V55_TX_EP      2u   /* IPA_ENDPOINT_AP_MODEM_TX endpoint_id */
-#define FUXI_IPA_V55_RX_CH      1u   /* IPA_ENDPOINT_AP_MODEM_RX channel_id */
-#define FUXI_IPA_V55_RX_EP      23u  /* IPA_ENDPOINT_AP_MODEM_RX endpoint_id */
+/* SM8550 IPA v5.5 AP<->Modem data endpoints (Xiaomi SM8550 kalama_ipa_utils.c:5196,5308 & xigua) */
+#define FUXI_IPA_V55_TX_CH      11u  /* IPA_CLIENT_APPS_WAN_PROD channel_id */
+#define FUXI_IPA_V55_TX_EP      2u   /* IPA_CLIENT_APPS_WAN_PROD endpoint_id */
+#define FUXI_IPA_V55_RX_CH      1u   /* IPA_CLIENT_APPS_WAN_CONS channel_id */
+#define FUXI_IPA_V55_RX_EP      24u  /* IPA_CLIENT_APPS_WAN_CONS endpoint_id (ep 23 is COAL_CONS ch 4) */
 #define FUXI_IPA_V55_TX_EV      0u   /* AP event ring 0 for TX */
 #define FUXI_IPA_V55_RX_EV      1u   /* AP event ring 1 for RX */
 

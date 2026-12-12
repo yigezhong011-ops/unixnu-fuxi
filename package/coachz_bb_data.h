@@ -33,14 +33,14 @@
 
 #define CBD_EP_EMBEDDED 4u
 #define CBD_EP_INTERFACE 1u
-#define CBD_IPA_AP_MODEM_TX 2u        /* SM8550 IPA v5.5 (torvalds/linux ipa_data-v5.5.c:113,138) */
-#define CBD_IPA_AP_MODEM_RX 23u
+#define CBD_IPA_AP_MODEM_TX 2u        /* SM8550 IPA v5.5 (Xiaomi kalama_ipa_utils.c:5196,5308 & xigua) */
+#define CBD_IPA_AP_MODEM_RX 24u       /* APPS_WAN_CONS (ch 1); ep 23 is APPS_WAN_COAL_CONS (ch 4) */
 #define CBD_LLP_RAW_IP 2u
 #define CBD_DAP_QMAP 5u
 #define CBD_DAP_QMAPV4 8u
 #define CBD_DAP_QMAPV5 9u
-#define CBD_DL_MAX_DATAGRAMS 32u
-#define CBD_DL_MAX_SIZE 32768u
+#define CBD_DL_MAX_DATAGRAMS 1u       /* match fuxi_ipa_data.h 2048B non-aggregated RX TRE & xigua */
+#define CBD_DL_MAX_SIZE 2048u
 
 static const uint32_t cbd_daps[] = { CBD_DAP_QMAPV4, CBD_DAP_QMAP };
 
