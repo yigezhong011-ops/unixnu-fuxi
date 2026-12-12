@@ -657,8 +657,16 @@ static void fuxi_ak_urlsess_hdrs(id self, SEL _cmd, NSURLSession *sess, NSURLSes
 // ============================================================================
 // App Store Mescal / FairPlay SAP signing via on-device Unicorn x86_64 sapd (127.0.0.1:8099)
 // ============================================================================
-static IMP gOrigMescalPromise, gOrigMescalSessSign, gOrigMescalSessSignBag, gOrigMescalFpInit, gOrigMescalFpComplete, gOrigMescalFpSign;
-static BOOL gHookedMescalPromise, gHookedMescalSessSign, gHookedMescalSessSignBag, gHookedMescalFpInit, gHookedMescalFpComplete, gHookedMescalFpSign;
+static IMP gOrigMescalPromise, gOrigMescalSync, gOrigMescalVerifyPromise, gOrigMescalVerifySync;
+static BOOL gHookedMescalPromise, gHookedMescalSync, gHookedMescalVerifyPromise, gHookedMescalVerifySync;
+static IMP gOrigMescalSessSign, gOrigMescalSessSignBag, gOrigMescalSessPrivSign;
+static IMP gOrigMescalSessPrime, gOrigMescalSessPrimeBag, gOrigMescalSessEstab, gOrigMescalSessVerify, gOrigMescalSessVerifyPrime;
+static BOOL gHookedMescalSessSign, gHookedMescalSessSignBag, gHookedMescalSessPrivSign;
+static BOOL gHookedMescalSessPrime, gHookedMescalSessPrimeBag, gHookedMescalSessEstab, gHookedMescalSessVerify, gHookedMescalSessVerifyPrime;
+static IMP gOrigMescalFpInit, gOrigMescalFpInit2, gOrigMescalFpComplete, gOrigMescalFpComplete2;
+static IMP gOrigMescalFpExchange, gOrigMescalFpSign, gOrigMescalFpPrime, gOrigMescalFpVerify, gOrigMescalFpVerifyPrime;
+static BOOL gHookedMescalFpInit, gHookedMescalFpInit2, gHookedMescalFpComplete, gHookedMescalFpComplete2;
+static BOOL gHookedMescalFpExchange, gHookedMescalFpSign, gHookedMescalFpPrime, gHookedMescalFpVerify, gHookedMescalFpVerifyPrime;
 static IMP gOrigPatFetch;
 static BOOL gHookedPatFetch;
 static IMP gOrigAmsPromiseFinishErr;
@@ -983,35 +991,125 @@ static id fuxi_mescal_promise(id self, SEL _cmd, id data, NSInteger type, id bag
     Class promiseCls = objc_getClass("AMSPromise");
     if (sig.length > 0 && promiseCls) {
         id promise = ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), sig);
-        os_log(gLog, "FuxiAppleID: AMSMescal signaturePromiseFromData(%lu, type=%ld) -> sapd %lu bytes",
-               (unsigned long)[(NSData *)data length], (long)type, (unsigned long)sig.length);
+        fuxi_con_log("[fuxi-mescal] %s +signaturePromiseFromData(%lu,t=%ld)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (long)type, (unsigned long)sig.length);
         if (promise) return promise;
     }
-    os_log(gLog, "FuxiAppleID: AMSMescal signaturePromiseFromData fallback (sapd nil)");
     return ((id (*)(id, SEL, id, NSInteger, id))gOrigMescalPromise)(self, _cmd, data, type, bag);
+}
+
+static id fuxi_mescal_sync(id self, SEL _cmd, id data, NSInteger type, id bag, NSError **err) {
+    NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
+    if (sig.length > 0) {
+        if (err) *err = nil;
+        fuxi_con_log("[fuxi-mescal] %s +signatureFromData(%lu,t=%ld)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (long)type, (unsigned long)sig.length);
+        return sig;
+    }
+    return ((id (*)(id, SEL, id, NSInteger, id, NSError **))gOrigMescalSync)(self, _cmd, data, type, bag, err);
+}
+
+static id fuxi_mescal_verify_promise(id self, SEL _cmd, id task, id data, NSInteger type, id bag) {
+    (void)self; (void)_cmd; (void)task; (void)data; (void)type; (void)bag;
+    Class promiseCls = objc_getClass("AMSPromise");
+    if (promiseCls) {
+        id p = ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), @YES);
+        if (p) return p;
+    }
+    return ((id (*)(id, SEL, id, id, NSInteger, id))gOrigMescalVerifyPromise)(self, _cmd, task, data, type, bag);
+}
+
+static BOOL fuxi_mescal_verify_sync(id self, SEL _cmd, id task, id data, NSInteger type, id bag, NSError **err) {
+    (void)self; (void)_cmd; (void)task; (void)data; (void)type; (void)bag;
+    if (err) *err = nil;
+    return YES;
 }
 
 static id fuxi_mescal_sess_sign(id self, SEL _cmd, id data, id bag, NSError **err) {
     NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
     if (sig.length > 0) {
         if (err) *err = nil;
-        os_log(gLog, "FuxiAppleID: AMSMescalSession signData(%lu) -> sapd %lu bytes",
-               (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
+        fuxi_con_log("[fuxi-mescal] %s sess.signData(%lu)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
         return sig;
     }
     return ((id (*)(id, SEL, id, id, NSError **))gOrigMescalSessSign)(self, _cmd, data, bag, err);
 }
 
-static id fuxi_mescal_fp_init(id self, SEL _cmd, id type, id logKey, NSError **err) {
+static id fuxi_mescal_sess_priv_sign(id self, SEL _cmd, id data, id bag, NSError **err) {
+    NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
+    if (sig.length > 0) {
+        if (err) *err = nil;
+        fuxi_con_log("[fuxi-mescal] %s sess._signData(%lu)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
+        return sig;
+    }
+    return ((id (*)(id, SEL, id, id, NSError **))gOrigMescalSessPrivSign)(self, _cmd, data, bag, err);
+}
+
+static id fuxi_mescal_sess_prime(id self, SEL _cmd, id data, id bag, NSError **err) {
+    NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
+    if (sig.length > 0) {
+        if (err) *err = nil;
+        fuxi_con_log("[fuxi-mescal] %s sess.primeSig(%lu)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
+        return sig;
+    }
+    return ((id (*)(id, SEL, id, id, NSError **))gOrigMescalSessPrime)(self, _cmd, data, bag, err);
+}
+
+static id fuxi_mescal_sess_prime_bag(id self, SEL _cmd, id data, id bag) {
+    NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
+    Class promiseCls = objc_getClass("AMSPromise");
+    if (sig.length > 0 && promiseCls) {
+        id p = ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), sig);
+        fuxi_con_log("[fuxi-mescal] %s sess.primeSigBag(%lu)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
+        if (p) return p;
+    }
+    return ((id (*)(id, SEL, id, id))gOrigMescalSessPrimeBag)(self, _cmd, data, bag);
+}
+
+static BOOL fuxi_mescal_sess_estab(id self, SEL _cmd, id bag, NSError **err) {
+    (void)self; (void)_cmd; (void)bag;
+    if (err) *err = nil;
+    return YES;
+}
+
+static BOOL fuxi_mescal_sess_verify(id self, SEL _cmd, id data, id sig, id bag, NSError **err) {
+    (void)self; (void)_cmd; (void)data; (void)sig; (void)bag;
+    if (err) *err = nil;
+    return YES;
+}
+
+static BOOL fuxi_mescal_sess_verify_prime(id self, SEL _cmd, id sig, NSError **err) {
+    (void)self; (void)_cmd; (void)sig;
+    if (err) *err = nil;
+    return YES;
+}
+
+static id fuxi_mescal_fp_init(id self, SEL _cmd, NSInteger type, id logKey, NSError **err) {
     NSError *e = nil;
-    id res = ((id (*)(id, SEL, id, id, NSError **))gOrigMescalFpInit)(self, _cmd, type, logKey, &e);
+    id res = ((id (*)(id, SEL, NSInteger, id, NSError **))gOrigMescalFpInit)(self, _cmd, type, logKey, &e);
     if (res) {
         if (err) *err = e;
         return res;
     }
     if (err) *err = nil;
-    os_log(gLog, "FuxiAppleID: AMSMescalFairPlay init failed -> bare signer for sapd");
-    Class cls = objc_getClass("AMSMescalFairPlay"); return cls ? ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc")) : nil;
+    Class cls = objc_getClass("AMSMescalFairPlay");
+    return cls ? ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc")) : nil;
+}
+
+static id fuxi_mescal_fp_init2(id self, SEL _cmd, NSInteger type, NSError **err) {
+    NSError *e = nil;
+    id res = ((id (*)(id, SEL, NSInteger, NSError **))gOrigMescalFpInit2)(self, _cmd, type, &e);
+    if (res) {
+        if (err) *err = e;
+        return res;
+    }
+    if (err) *err = nil;
+    Class cls = objc_getClass("AMSMescalFairPlay");
+    return cls ? ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc")) : nil;
 }
 
 static BOOL fuxi_mescal_fp_complete(id self, SEL _cmd) {
@@ -1020,15 +1118,46 @@ static BOOL fuxi_mescal_fp_complete(id self, SEL _cmd) {
     return YES;
 }
 
+static id fuxi_mescal_fp_exchange(id self, SEL _cmd, id data, NSError **err) {
+    (void)self; (void)_cmd; (void)data;
+    if (err) *err = nil;
+    static const uint8_t kOk = 0x01;
+    fuxi_con_log("[fuxi-mescal] %s fp.exchangeData bypassed (sapd handles SAP)", getprogname() ?: "?");
+    return [NSData dataWithBytes:&kOk length:1];
+}
+
 static id fuxi_mescal_fp_sign(id self, SEL _cmd, id data, NSError **err) {
     NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
     if (sig.length > 0) {
         if (err) *err = nil;
-        os_log(gLog, "FuxiAppleID: AMSMescalFairPlay signData(%lu) -> sapd %lu bytes",
-               (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
+        fuxi_con_log("[fuxi-mescal] %s fp.signData(%lu)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
         return sig;
     }
     return ((id (*)(id, SEL, id, NSError **))gOrigMescalFpSign)(self, _cmd, data, err);
+}
+
+static id fuxi_mescal_fp_prime(id self, SEL _cmd, id data, NSError **err) {
+    NSData *sig = [data isKindOfClass:NSData.class] ? fuxi_sapd_sign((NSData *)data) : nil;
+    if (sig.length > 0) {
+        if (err) *err = nil;
+        fuxi_con_log("[fuxi-mescal] %s fp.primeSig(%lu)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
+        return sig;
+    }
+    return ((id (*)(id, SEL, id, NSError **))gOrigMescalFpPrime)(self, _cmd, data, err);
+}
+
+static BOOL fuxi_mescal_fp_verify(id self, SEL _cmd, id sig, id data, NSError **err) {
+    (void)self; (void)_cmd; (void)sig; (void)data;
+    if (err) *err = nil;
+    return YES;
+}
+
+static BOOL fuxi_mescal_fp_verify_prime(id self, SEL _cmd, id sig, NSError **err) {
+    (void)self; (void)_cmd; (void)sig;
+    if (err) *err = nil;
+    return YES;
 }
 
 static id fuxi_mescal_sess_sign_bag(id self, SEL _cmd, id data, id bag) {
@@ -1036,11 +1165,25 @@ static id fuxi_mescal_sess_sign_bag(id self, SEL _cmd, id data, id bag) {
     Class promiseCls = objc_getClass("AMSPromise");
     if (sig.length > 0 && promiseCls) {
         id promise = ((id (*)(id, SEL, id))objc_msgSend)((id)promiseCls, sel_registerName("promiseWithResult:"), sig);
-        os_log(gLog, "FuxiAppleID: AMSMescalSession signData:bag:(%lu) -> sapd %lu bytes",
-               (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
+        fuxi_con_log("[fuxi-mescal] %s sess.signDataBag(%lu)->%luB",
+                     getprogname() ?: "?", (unsigned long)[(NSData *)data length], (unsigned long)sig.length);
         if (promise) return promise;
     }
     return ((id (*)(id, SEL, id, id))gOrigMescalSessSignBag)(self, _cmd, data, bag);
+}
+
+static void fuxi_mescal_dump_methods_once(Class cls, const char *cname) {
+    if (!cls) return;
+    unsigned int n = 0;
+    Method *list = class_copyMethodList(cls, &n);
+    if (!list) return;
+    NSMutableArray *names = [NSMutableArray arrayWithCapacity:n];
+    for (unsigned int i = 0; i < n; i++) {
+        [names addObject:[NSString stringWithUTF8String:sel_getName(method_getName(list[i]))]];
+    }
+    free(list);
+    fuxi_con_log("[fuxi-mescal] %s %s(%u): %s", getprogname() ?: "?", cname, n,
+                 [[names componentsJoinedByString:@","] UTF8String] ?: "");
 }
 
 static void fuxi_pat_fetch(id self, SEL _cmd, dispatch_queue_t queue, id handler) {
@@ -1159,14 +1302,42 @@ static void fuxi_install_hooks(void) {
         if (mescal) {
             Class meta = object_getClass(mescal);
             fuxi_swizzle(meta, "signaturePromiseFromData:type:bag:", (IMP)fuxi_mescal_promise, &gOrigMescalPromise, &gHookedMescalPromise, "+[AMSMescal signaturePromiseFromData:type:bag:]");
+            fuxi_swizzle(meta, "signatureFromData:type:bag:error:", (IMP)fuxi_mescal_sync, &gOrigMescalSync, &gHookedMescalSync, "+[AMSMescal signatureFromData:type:bag:error:]");
+            fuxi_swizzle(meta, "verificationPromiseForTask:data:type:bag:", (IMP)fuxi_mescal_verify_promise, &gOrigMescalVerifyPromise, &gHookedMescalVerifyPromise, "+[AMSMescal verificationPromiseForTask:data:type:bag:]");
+            fuxi_swizzle(meta, "verifyTask:data:type:bag:error:", (IMP)fuxi_mescal_verify_sync, &gOrigMescalVerifySync, &gHookedMescalVerifySync, "+[AMSMescal verifyTask:data:type:bag:error:]");
         }
         Class msess = objc_getClass("AMSMescalSession");
-        fuxi_swizzle(msess, "signData:bag:error:", (IMP)fuxi_mescal_sess_sign, &gOrigMescalSessSign, &gHookedMescalSessSign, "-[AMSMescalSession signData:bag:error:]");
-        fuxi_swizzle(msess, "signData:bag:", (IMP)fuxi_mescal_sess_sign_bag, &gOrigMescalSessSignBag, &gHookedMescalSessSignBag, "-[AMSMescalSession signData:bag:]");
+        if (msess) {
+            fuxi_swizzle(msess, "signData:bag:error:", (IMP)fuxi_mescal_sess_sign, &gOrigMescalSessSign, &gHookedMescalSessSign, "-[AMSMescalSession signData:bag:error:]");
+            fuxi_swizzle(msess, "signData:bag:", (IMP)fuxi_mescal_sess_sign_bag, &gOrigMescalSessSignBag, &gHookedMescalSessSignBag, "-[AMSMescalSession signData:bag:]");
+            fuxi_swizzle(msess, "_signData:bag:error:", (IMP)fuxi_mescal_sess_priv_sign, &gOrigMescalSessPrivSign, &gHookedMescalSessPrivSign, "-[AMSMescalSession _signData:bag:error:]");
+            fuxi_swizzle(msess, "primeSignatureForData:bag:error:", (IMP)fuxi_mescal_sess_prime, &gOrigMescalSessPrime, &gHookedMescalSessPrime, "-[AMSMescalSession primeSignatureForData:bag:error:]");
+            fuxi_swizzle(msess, "primeSignatureForData:bag:", (IMP)fuxi_mescal_sess_prime_bag, &gOrigMescalSessPrimeBag, &gHookedMescalSessPrimeBag, "-[AMSMescalSession primeSignatureForData:bag:]");
+            fuxi_swizzle(msess, "_establishContextWithBag:error:", (IMP)fuxi_mescal_sess_estab, &gOrigMescalSessEstab, &gHookedMescalSessEstab, "-[AMSMescalSession _establishContextWithBag:error:]");
+            fuxi_swizzle(msess, "verifyData:withSignature:bag:error:", (IMP)fuxi_mescal_sess_verify, &gOrigMescalSessVerify, &gHookedMescalSessVerify, "-[AMSMescalSession verifyData:withSignature:bag:error:]");
+            fuxi_swizzle(msess, "verifyPrimeSignature:error:", (IMP)fuxi_mescal_sess_verify_prime, &gOrigMescalSessVerifyPrime, &gHookedMescalSessVerifyPrime, "-[AMSMescalSession verifyPrimeSignature:error:]");
+        }
         Class mfp = objc_getClass("AMSMescalFairPlay");
-        fuxi_swizzle(mfp, "initWithMescalType:logKey:error:", (IMP)fuxi_mescal_fp_init, &gOrigMescalFpInit, &gHookedMescalFpInit, "-[AMSMescalFairPlay initWithMescalType:logKey:error:]");
-        fuxi_swizzle(mfp, "isComplete", (IMP)fuxi_mescal_fp_complete, &gOrigMescalFpComplete, &gHookedMescalFpComplete, "-[AMSMescalFairPlay isComplete]");
-        fuxi_swizzle(mfp, "signData:error:", (IMP)fuxi_mescal_fp_sign, &gOrigMescalFpSign, &gHookedMescalFpSign, "-[AMSMescalFairPlay signData:error:]");
+        if (mfp) {
+            static BOOL dumpedMfp = NO;
+            if (!dumpedMfp) {
+                const char *p = getprogname();
+                if (p && (!strcmp(p, "appstored") || !strcmp(p, "amsengagementd"))) {
+                    dumpedMfp = YES;
+                    fuxi_mescal_dump_methods_once(mfp, "AMSMescalFairPlay");
+                    fuxi_mescal_dump_methods_once(msess, "AMSMescalSession");
+                }
+            }
+            fuxi_swizzle(mfp, "initWithMescalType:logKey:error:", (IMP)fuxi_mescal_fp_init, &gOrigMescalFpInit, &gHookedMescalFpInit, "-[AMSMescalFairPlay initWithMescalType:logKey:error:]");
+            fuxi_swizzle(mfp, "initWithMescalType:error:", (IMP)fuxi_mescal_fp_init2, &gOrigMescalFpInit2, &gHookedMescalFpInit2, "-[AMSMescalFairPlay initWithMescalType:error:]");
+            fuxi_swizzle(mfp, "isComplete", (IMP)fuxi_mescal_fp_complete, &gOrigMescalFpComplete, &gHookedMescalFpComplete, "-[AMSMescalFairPlay isComplete]");
+            fuxi_swizzle(mfp, "complete", (IMP)fuxi_mescal_fp_complete, &gOrigMescalFpComplete2, &gHookedMescalFpComplete2, "-[AMSMescalFairPlay complete]");
+            fuxi_swizzle(mfp, "exchangeData:error:", (IMP)fuxi_mescal_fp_exchange, &gOrigMescalFpExchange, &gHookedMescalFpExchange, "-[AMSMescalFairPlay exchangeData:error:]");
+            fuxi_swizzle(mfp, "signData:error:", (IMP)fuxi_mescal_fp_sign, &gOrigMescalFpSign, &gHookedMescalFpSign, "-[AMSMescalFairPlay signData:error:]");
+            fuxi_swizzle(mfp, "primeSignatureForData:error:", (IMP)fuxi_mescal_fp_prime, &gOrigMescalFpPrime, &gHookedMescalFpPrime, "-[AMSMescalFairPlay primeSignatureForData:error:]");
+            fuxi_swizzle(mfp, "verifySignature:forData:error:", (IMP)fuxi_mescal_fp_verify, &gOrigMescalFpVerify, &gHookedMescalFpVerify, "-[AMSMescalFairPlay verifySignature:forData:error:]");
+            fuxi_swizzle(mfp, "verifyPrimeSignature:error:", (IMP)fuxi_mescal_fp_verify_prime, &gOrigMescalFpVerifyPrime, &gHookedMescalFpVerifyPrime, "-[AMSMescalFairPlay verifyPrimeSignature:error:]");
+        }
         Class pat = objc_getClass("NSPPrivateAccessTokenFetcher");
         fuxi_swizzle(pat, "fetchTokenWithQueue:completionHandler:", (IMP)fuxi_pat_fetch, &gOrigPatFetch, &gHookedPatFetch, "-[NSPPrivateAccessTokenFetcher fetchTokenWithQueue:completionHandler:]");
         Class mp = objc_getClass("AMSMutablePromise");
