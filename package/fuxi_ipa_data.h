@@ -94,7 +94,7 @@ struct fuxi_ipa_data_state {
     uint32_t tx_prod, tx_ev_cons;
     uint32_t rx_prod, rx_ev_cons;
     uint64_t tx_ok, rx_ok, rx_frames, tx_err;
-    uint8_t  ready, tried;
+    uint8_t  ready, tried, allocated;
 };
 
 static struct fuxi_ipa_data_state fuxi_ipa_dp;
@@ -153,9 +153,16 @@ static int fuxi_gsi_setup_pair(vm_offset_t gsi, uint32_t ch, uint32_t ev, int to
     fuxi_dp_wr(gsi, FUXI_GSI_EV_DOORBELL_0(ev), (uint32_t)ev_db);
 
     /* 2. Allocate channel (GSI_CH_ALLOCATE = 0, gsi_reg.h:190) */
+    const uint32_t before = fuxi_dp_rd(gsi, FUXI_GSI_CH_CNTXT_0(ch));
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CMD, (ch & 0xffu) | (0u << 24));
     __asm__ volatile("dsb sy" ::: "memory");
-    if (fuxi_gsi_wait_state(gsi, FUXI_GSI_CH_CNTXT_0(ch), 1u)) return -2;
+    if (fuxi_gsi_wait_state(gsi, FUXI_GSI_CH_CNTXT_0(ch), 1u)) {
+        /* data3: ch 1 never reached ALLOCATED. Say what the channel held before and after, and the GSI error log
+           (gsi_reg-v5.0.c ERROR_LOG), so the next run shows whether the modem or a bad command is in the way. */
+        printf("FUXI_MODEM: ipa-data ch%u allocate: CNTXT_0 %#x -> %#x, ERROR_LOG %#x\n", ch, before,
+               fuxi_dp_rd(gsi, FUXI_GSI_CH_CNTXT_0(ch)), fuxi_dp_rd(gsi, 0x25240u - 0x4000u));
+        return -2;
+    }
     /* CHTYPE_PROTOCOL=GPI(2), CHTYPE_DIR=(toward_ipa?1:0)<<7, ELEMENT_SIZE=16<<24 (gsi_reg-v5.0.c:19-26) */
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CNTXT_0(ch), 2u | ((toward_ipa ? 1u : 0u) << 7) | (16u << 24)); /* GPI = 2 */
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CNTXT_1(ch), (ring_bytes & 0xffffffu) | ((ev & 0xffu) << 24));
@@ -171,7 +178,13 @@ static int fuxi_gsi_setup_pair(vm_offset_t gsi, uint32_t ch, uint32_t ev, int to
     fuxi_dp_wr(gsi, 0x14058u + 0x80u * ch, (32u << 16) | (fuxi_dp_rd(gsi, 0x14058u + 0x80u * ch) & 0xffffu));
     __asm__ volatile("dsb sy" ::: "memory");
 
-    /* 3. Start channel (GSI_CH_START = 1, gsi_reg.h:191) -> CHSTATE_STARTED = 2 */
+    return 0;
+}
+
+/* data4: START is its own step, as mainline: gsi_channel_start runs from ipa_modem_start after the modem's
+   DRIVER_INIT_COMPLETE (0x35), not at setup. GSI_CH_START = 1 (gsi_reg.h:191) -> CHSTATE_STARTED = 2. */
+static int fuxi_gsi_start(vm_offset_t gsi, uint32_t ch)
+{
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CMD, (ch & 0xffu) | (1u << 24));
     __asm__ volatile("dsb sy" ::: "memory");
     if (fuxi_gsi_wait_state(gsi, FUXI_GSI_CH_CNTXT_0(ch), 2u)) return -3;
@@ -240,8 +253,18 @@ static void fuxi_ipa_data_setup(void)
                                     fuxi_ipa_dp.tx_tre_pa, fuxi_ipa_dp.tx_ev_pa);
     int rc_rx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH, FUXI_IPA_V55_RX_EV, 0, 9u /* tlv_count */,
                                     fuxi_ipa_dp.rx_tre_pa, fuxi_ipa_dp.rx_ev_pa);
-    printf("FUXI_MODEM: ipa-data gsi setup tx(ch11)=%d rx(ch1)=%d dma=%#llx\n",
+    printf("FUXI_MODEM: ipa-data gsi allocate tx(ch11)=%d rx(ch1)=%d dma=%#llx (before 0x21; start waits for 0x35)\n",
            rc_tx, rc_rx, (unsigned long long)fuxi_ipa_dp.dma_phys);
+    fuxi_ipa_dp.allocated = (rc_tx == 0 && rc_rx == 0);
+}
+
+/* data4: called when the modem's DRIVER_INIT_COMPLETE (0x35) has been answered, as mainline ipa_modem_start. */
+static void fuxi_ipa_data_start(void)
+{
+    if (!fuxi_ipa_dp.allocated || fuxi_ipa_dp.ready) return;
+    const int rc_tx = fuxi_gsi_start(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_TX_CH);
+    const int rc_rx = fuxi_gsi_start(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH);
+    printf("FUXI_MODEM: ipa-data gsi start tx(ch11)=%d rx(ch1)=%d\n", rc_tx, rc_rx);
     if (rc_tx || rc_rx) return;
 
     /* Pre-post FUXI_IPA_RING_COUNT-1 RX buffers on ch 1 */

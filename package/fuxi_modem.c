@@ -317,7 +317,6 @@ static void fuxi_ipa_try_complete(fuxi_modem_link *link)
         ci_indication_sent(&link->ipa_hs);
         printf("FUXI_MODEM: the ipa handshake sent 0x0022 (INIT_COMPLETE) to %u:%u\n",
                link->ipa_peer_node, link->ipa_peer_port);
-        fuxi_ipa_data_setup();
     }
 }
 
@@ -445,7 +444,10 @@ static void fuxi_qrtr_data(void *context, uint32_t dst_port, uint32_t src_node, 
                     link->ipa_peer_node = src_node;
                     link->ipa_peer_port = src_port;
                     if (message == CI_INDICATION_REGISTER) ci_on_indication_register_answered(&link->ipa_hs);
-                    else if (message == CI_DRIVER_INIT_COMPLETE) ci_on_driver_init_complete_answered(&link->ipa_hs);
+                    else if (message == CI_DRIVER_INIT_COMPLETE) {
+                        ci_on_driver_init_complete_answered(&link->ipa_hs);
+                        fuxi_ipa_data_start();   /* data4: mainline ipa_modem_start runs after 0x35 */
+                    }
                     fuxi_ipa_try_complete(link);
                 }
             }
@@ -951,6 +953,7 @@ tx_hold_done:;
         }
         if (fuxi_ipa_hs_wanted() && link->ipa_modem_seen && !link->ipa_init_sent) {
             if (!link->ipa_hs_inited) { ci_setup(&link->ipa_hs); link->ipa_hs_inited = 1; }
+            fuxi_ipa_data_setup();   /* data4: endpoints + GSI allocate before 0x21, as mainline gsi_setup/ipa_endpoint_setup */
             uint8_t req[224];
             const size_t n = ci_init_driver_req_v55(req, sizeof req, ++link->ipa_txn, 0u, 0);
             if (n && !qrtr_send_data(&link->qrtr, FUXI_IPA_CLIENT_PORT, link->ipa_modem_node, link->ipa_modem_port, req, (uint32_t)n)) {
