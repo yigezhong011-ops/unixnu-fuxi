@@ -5917,7 +5917,9 @@ rw_anisette_configured_url(void)
 	char clean[320] = "";
 	int fd = rw_open_retry(RW_ANISETTE_URL_PATH, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0);
 	if (fd < 0) {
-		return nil;
+		/* fuxi 12-12: no config file (or sandbox denies it): use the on-device fuxi-fpengine,
+		 * as Kerfand's round170 does. A file containing "off" still disables it. */
+		return @"http://127.0.0.1:6969/anisette";
 	}
 	struct stat st;
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
