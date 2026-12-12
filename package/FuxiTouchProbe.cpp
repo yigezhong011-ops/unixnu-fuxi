@@ -519,7 +519,7 @@ static bool simTick(Session &s) {
                                        gSimApps ? "dock app open/close" : "page swipes");}
     fts_point pt = {};
     bool touch = false;
-    if (ms >= 90000) {
+    if (ms >= (gSimApps ? 150000u : 90000u)) {   // 12-12: app mode 150 s
         state = 2;
         if (down) {publish(s, 0, &pt); native_touch_contacts = 0; down = false;}
         printf("[fuxi-tsim] done: %u swipes, touch seq %u\n", swipes, native_touch_seq);
@@ -545,7 +545,11 @@ static bool simTick(Session &s) {
         const unsigned t = (unsigned)(ms - cycleStart);
         const unsigned flips = native_legacy_direct[0];
         if (t < 80) {
-            touch = true; pt.x = (k & 1) ? 6650 : 4150; pt.y = 22100;
+            // 12-12 (user): not only two dock apps. 10 targets in turn: the 4 dock icons, then home-grid rows 1 and 2;
+            // after every 1500 ms-gap cycle a horizontal page swipe (below), so the grid taps land on alternating pages.
+            static const int tx[10] = {1650, 4150, 6650, 9150, 1650, 4150, 6650, 9150, 1650, 4150};
+            static const int ty[10] = {22100, 22100, 22100, 22100, 3300, 3300, 3300, 3300, 5900, 5900};
+            touch = true; pt.x = tx[k % 10]; pt.y = ty[k % 10];
             if (reported) {
                 reported = false;
                 prevClose = closeLastMs ? closeLastMs - 1400 : 0;
@@ -568,12 +572,16 @@ static bool simTick(Session &s) {
                 reported = true;
                 printf("[fuxi-tsim] app %u slot %u gap-before %u ms: first flip %u ms, settled %u ms, %u flip steps (%u frames); "
                        "prev close moved until %u ms (moving at tap %u), press flips %u, longest pause %u ms at %u ms\n", k,
-                       (k & 1) ? 3u : 2u, k ? ((k & 1) ? 350u : 1500u) : 0u, firstMs, lastMs, flipsSeen, flips - flips0,
+                       k % 10u, k ? ((k & 1) ? 350u : 1500u) : 0u, firstMs, lastMs, flipsSeen, flips - flips0,
                        prevClose, prevMoving, pressFlips, maxGap, maxGapAt);
                 stallReport(k, maxGapAt, maxGap);
             }
             if (flips != last) {last = flips; closeLastMs = t;}
             if (t < 1650) {touch = true; pt.x = 5400; pt.y = 23800 - (int)((t - 1400) * 9000 / 250);}
+            else if (gap == 1500 && t >= 1900 && t < 2150) {   // home page swipe, direction alternating
+                touch = true; const int dx = (int)((t - 1900) * 7200 / 250);
+                pt.x = (k & 2) ? 1800 + dx : 9000 - dx; pt.y = 14000;
+            }
         }
     } else {
         const uint64_t k = (ms - 2000) / 1000, t = (ms - 2000) % 1000;
