@@ -49,6 +49,11 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 #define FUXI_GSI_STATUS_V50        0x25000u                /* gsi_reg-v5.0.c:139 */
 #define FUXI_GSI_CH_CMD            0x25008u                /* gsi_reg-v5.0.c:147 */
 #define FUXI_GSI_EV_CH_CMD         0x25010u                /* gsi_reg-v5.0.c:155 */
+#define FUXI_GSI_HW_PARAM_2        0x25040u                /* gsi_reg-v5.0.c:180 */
+#define FUXI_GSI_HW_PARAM_4        0x25050u                /* gsi_reg-v5.0.c:188 */
+#define FUXI_GSI_CNTXT_INTSET      0x25220u                /* gsi_reg-v5.0.c:235 */
+#define FUXI_GSI_ERROR_LOG         0x25240u                /* gsi_reg-v5.0.c:248 */
+#define FUXI_GSI_ERROR_LOG_CLR     0x25244u                /* gsi_reg-v5.0.c:250 */
 
 /* IPA v5.5 endpoint register offsets from 0x03F40000 (ipa_reg-v5.5.c:325-452) */
 #define FUXI_IPA_ENDP_CFG(ep)      (0x1008u + 0x80u * (ep))
@@ -128,6 +133,50 @@ static int fuxi_gsi_wait_state(vm_offset_t gsi, uint32_t reg_off, uint32_t want_
         for (volatile unsigned d = 0; d < 200u; ++d) {}
     }
     return -1;
+}
+
+/* Mainline gsi_irq_setup() (gsi.c:1968-1998): select IRQ mode (not MSI) and mask/clear all AP EE IRQs */
+static void fuxi_gsi_irq_setup(vm_offset_t gsi)
+{
+    fuxi_dp_wr(gsi, FUXI_GSI_CNTXT_INTSET, 1u);
+    fuxi_dp_wr(gsi, 0x25088u, 0u); /* CNTXT_TYPE_IRQ_MSK */
+    fuxi_dp_wr(gsi, 0x25094u, 0u); /* CNTXT_SRC_CH_IRQ_MSK */
+    fuxi_dp_wr(gsi, 0x250a0u, 0u); /* CNTXT_SRC_EV_CH_IRQ_MSK */
+    fuxi_dp_wr(gsi, 0x250acu, 0u); /* CNTXT_SRC_IEOB_IRQ_MSK */
+    fuxi_dp_wr(gsi, 0x25204u, 0u); /* CNTXT_GLOB_IRQ_EN */
+    fuxi_dp_wr(gsi, 0x25210u, 0u); /* CNTXT_GSI_IRQ_EN */
+    fuxi_dp_wr(gsi, 0x0c01cu, 0u); /* INTER_EE_SRC_CH_IRQ_MSK */
+    fuxi_dp_wr(gsi, 0x0c028u, 0u); /* INTER_EE_SRC_EV_CH_IRQ_MSK */
+    fuxi_dp_wr(gsi, 0x25098u, ~0u); /* CNTXT_SRC_CH_IRQ_CLR */
+    fuxi_dp_wr(gsi, 0x250a4u, ~0u); /* CNTXT_SRC_EV_CH_IRQ_CLR */
+    fuxi_dp_wr(gsi, 0x250b0u, ~0u); /* CNTXT_SRC_IEOB_IRQ_CLR */
+    fuxi_dp_wr(gsi, 0x25208u, ~0u); /* CNTXT_GLOB_IRQ_CLR */
+    fuxi_dp_wr(gsi, 0x25214u, ~0u); /* CNTXT_GSI_IRQ_CLR */
+    fuxi_dp_wr(gsi, FUXI_GSI_ERROR_LOG_CLR, ~0u);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void fuxi_gsi_dump_hw(vm_offset_t gsi, const char *tag)
+{
+    const uint32_t p2 = fuxi_dp_rd(gsi, FUXI_GSI_HW_PARAM_2);
+    const uint32_t p4 = fuxi_dp_rd(gsi, FUXI_GSI_HW_PARAM_4);
+    const uint32_t err = fuxi_dp_rd(gsi, FUXI_GSI_ERROR_LOG);
+    uint32_t nch = p2 & 0xffu;
+    uint32_t nev = p4 & 0xffu;
+    if (nch > 31u) nch = 31u;
+    if (nev > 16u) nev = 16u;
+    printf("FUXI_MODEM: ipa-data gsi[%s] HW_PARAM_2=%#x(nch=%u) HW_PARAM_4=%#x(nev=%u) ERR=%#x\n",
+           tag, p2, nch, p4, nev, err);
+    for (uint32_t c = 0; c < nch; ++c) {
+        const uint32_t v = fuxi_dp_rd(gsi, FUXI_GSI_CH_CNTXT_0(c));
+        if (v) printf("FUXI_MODEM: ipa-data gsi[%s] ch%u CNTXT_0=%#x(st=%u ee=%u id=%u dir=%u proto=%u)\n",
+                      tag, c, v, (v >> 20) & 0xfu, (v >> 8) & 0xfu, (v >> 12) & 0xffu, (v >> 7) & 1u, v & 0x7fu);
+    }
+    for (uint32_t e = 0; e < nev; ++e) {
+        const uint32_t v = fuxi_dp_rd(gsi, FUXI_GSI_EV_CNTXT_0(e));
+        if (v) printf("FUXI_MODEM: ipa-data gsi[%s] ev%u CNTXT_0=%#x(st=%u ee=%u id=%u)\n",
+                      tag, e, v, (v >> 20) & 0xfu, (v >> 16) & 0xfu, (v >> 8) & 0xffu);
+    }
 }
 
 static int fuxi_gsi_setup_pair(vm_offset_t gsi, uint32_t ch, uint32_t ev, int toward_ipa, uint32_t tlv_count,
@@ -231,8 +280,8 @@ static void fuxi_ipa_data_setup(void)
     fuxi_ipa_dp.rx_bufs    = fuxi_ipa_dp.tx_bufs + FUXI_IPA_RING_COUNT * FUXI_IPA_BUF_BYTES;
     fuxi_ipa_dp.rx_bufs_pa = fuxi_ipa_dp.tx_bufs_pa + FUXI_IPA_RING_COUNT * FUXI_IPA_BUF_BYTES;
 
-    /* Program AP_MODEM_TX (ep 2) & AP_MODEM_RX (ep 23) matching mainline ipa_endpoint.c + ipa_reg.h (mode 1 or 2) */
-    if (mode != 3) {
+    /* Program AP_MODEM_TX (ep 2) & AP_MODEM_RX (ep 23) matching mainline ipa_endpoint.c + ipa_reg.h */
+    if (mode == 1 || mode == 2 || mode == 4 || mode == 5) {
         const vm_offset_t r = fuxi_ipa_dp.ipa_reg;
         /* TX ep 2: SRC_UL=0, QMAP 4B hdr, HDR_OFST_METADATA=0 (ipa_endpoint.c:817), HDR_ENDIANNESS=1 only */
         fuxi_dp_wr(r, FUXI_IPA_ENDP_RSRC_GRP(FUXI_IPA_V55_TX_EP), 0u);
@@ -257,21 +306,27 @@ static void fuxi_ipa_data_setup(void)
         __asm__ volatile("dsb sy" ::: "memory");
     }
 
+    fuxi_gsi_dump_hw(fuxi_ipa_dp.gsi_reg, "pre");
     int rc_tx = 0, rc_rx = 0;
-    if (mode != 2) {
-        rc_tx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_TX_CH, FUXI_IPA_V55_TX_EV, 1, 25u /* tlv_count, ipa_data-v5.5.c */,
-                                    fuxi_ipa_dp.tx_tre_pa, fuxi_ipa_dp.tx_ev_pa);
-        rc_rx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH, FUXI_IPA_V55_RX_EV, 0, 9u /* tlv_count */,
-                                    fuxi_ipa_dp.rx_tre_pa, fuxi_ipa_dp.rx_ev_pa);
+    if (mode == 1 || mode == 3 || mode == 4 || mode == 5) {
+        fuxi_gsi_irq_setup(fuxi_ipa_dp.gsi_reg);
+        if (mode != 5)
+            rc_tx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_TX_CH, FUXI_IPA_V55_TX_EV, 1, 25u,
+                                        fuxi_ipa_dp.tx_tre_pa, fuxi_ipa_dp.tx_ev_pa);
+        if (mode != 4)
+            rc_rx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH, FUXI_IPA_V55_RX_EV, 0, 9u,
+                                        fuxi_ipa_dp.rx_tre_pa, fuxi_ipa_dp.rx_ev_pa);
     }
     printf("FUXI_MODEM: ipa-data mode=%d gsi allocate tx(ch11)=%d rx(ch1)=%d dma=%#llx (before 0x21; start waits for 0x35)\n",
            mode, rc_tx, rc_rx, (unsigned long long)fuxi_ipa_dp.dma_phys);
     fuxi_ipa_dp.allocated = (mode == 1 && rc_tx == 0 && rc_rx == 0);
 }
 
-/* data4: called when the modem's DRIVER_INIT_COMPLETE (0x35) has been answered, as mainline ipa_modem_start. */
+/* data4/data6: called when the modem's DRIVER_INIT_COMPLETE (0x35) has been answered, as mainline ipa_modem_start. */
 static void fuxi_ipa_data_start(void)
 {
+    if (fuxi_ipa_dp.gsi_reg && (fuxi_ipa_data_wanted() == 4 || fuxi_ipa_data_wanted() == 6))
+        fuxi_gsi_dump_hw(fuxi_ipa_dp.gsi_reg, "post35");
     if (!fuxi_ipa_dp.allocated || fuxi_ipa_dp.ready) return;
     const int rc_tx = fuxi_gsi_start(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_TX_CH);
     const int rc_rx = fuxi_gsi_start(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH);
