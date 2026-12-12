@@ -40,6 +40,8 @@ def main():
     parser.add_argument('--absinthe-relay', default='', help='Optional Mac Absinthe relay host[:port] written to etc/absinthe-relay.txt')
     parser.add_argument('--fpengine-bin', type=Path, default=None, help='Optional prebuilt arm64 fuxi-fpengine executable')
     parser.add_argument('--fp-engines-dir', type=Path, default=None, help='Optional directory containing libCoreADI.so / libstoreapi.so')
+    parser.add_argument('--sapd-bin', type=Path, default=None, help='Optional prebuilt arm64 sapd executable')
+    parser.add_argument('--sapd-home-dir', type=Path, default=None, help='Optional sapd-home directory for App Store SAP assets')
     args = parser.parse_args()
 
     out = args.output.resolve()
@@ -155,6 +157,42 @@ def main():
         directories['fp-engines'] = 'fp-engines'
         for p in sorted(x for x in eng_dst.rglob('*') if x.is_file()):
             files[f'fp-engines/{p.relative_to(eng_dst).as_posix()}'] = hashlib.sha256(p.read_bytes()).hexdigest()
+    if args.sapd_bin is not None:
+        sapd_src = args.sapd_bin.expanduser().resolve()
+        if not sapd_src.is_file():
+            raise SystemExit(f'Missing sapd binary: {sapd_src}')
+        bin_dir = out / 'bin'
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        sapd_dst = bin_dir / 'sapd'
+        shutil.copy2(sapd_src, sapd_dst)
+        sapd_dst.chmod(0o755)
+        sapd_ent = out / 'sapd-entitlements.plist'
+        sapd_ent.write_bytes(plistlib.dumps({
+            'com.apple.private.security.no-container': True,
+            'dynamic-codesigning': True,
+            'com.apple.security.cs.allow-jit': True,
+            'com.apple.security.cs.allow-unsigned-executable-memory': True,
+        }))
+        subprocess.run([
+            'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+            '--identifier', 'org.unixnu.fuxi.sapd',
+            '--entitlements', str(sapd_ent),
+            str(sapd_dst),
+        ], check=True)
+        subprocess.run(['codesign', '--verify', '--strict', str(sapd_dst)], check=True)
+        cdhashes['sapd'] = cdhash_of(sapd_dst)
+        directories['wifi-bin'] = 'bin'
+        files['bin/sapd'] = hashlib.sha256(sapd_dst.read_bytes()).hexdigest()
+    if args.sapd_home_dir is not None:
+        sh_src = args.sapd_home_dir.expanduser().resolve()
+        if not sh_src.is_dir():
+            raise SystemExit(f'Missing sapd-home directory: {sh_src}')
+        sh_dst = out / 'sapd-home'
+        shutil.copytree(sh_src, sh_dst, dirs_exist_ok=True)
+        directories['sapd-home'] = 'sapd-home'
+        for p in sorted(x for x in sh_dst.rglob('*') if x.is_file()):
+            p.chmod(0o644)
+            files[f'sapd-home/{p.relative_to(sh_dst).as_posix()}'] = hashlib.sha256(p.read_bytes()).hexdigest()
 
     report = {
         'built': True,

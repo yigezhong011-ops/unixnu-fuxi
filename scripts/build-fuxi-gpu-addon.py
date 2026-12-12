@@ -900,6 +900,8 @@ def main():
     parser.add_argument('--absinthe-relay', default='', help='Optional Mac Absinthe relay host[:port] for libFuxiAppleID.dylib')
     parser.add_argument('--fpengine-bin', type=Path, default=None, help='Optional prebuilt arm64 fuxi-fpengine binary')
     parser.add_argument('--fp-engines-dir', type=Path, default=None, help='Optional directory containing libCoreADI.so / libstoreapi.so')
+    parser.add_argument('--sapd-bin', type=Path, default=None, help='Optional prebuilt arm64 sapd executable for App Store SAP/Mescal')
+    parser.add_argument('--sapd-home-dir', type=Path, default=None, help='Optional sapd-home directory containing Library/Caches/ipatool/sap/apple-assets-v2/*')
     args = parser.parse_args()
 
     device = Path(__file__).resolve().parents[1]
@@ -1060,6 +1062,10 @@ def main():
                 appleid_cmd += ['--fpengine-bin', str(args.fpengine_bin)]
             if args.fp_engines_dir is not None:
                 appleid_cmd += ['--fp-engines-dir', str(args.fp_engines_dir)]
+            if args.sapd_bin is not None:
+                appleid_cmd += ['--sapd-bin', str(args.sapd_bin)]
+            if args.sapd_home_dir is not None:
+                appleid_cmd += ['--sapd-home-dir', str(args.sapd_home_dir)]
             subprocess.run(appleid_cmd, cwd=device, check=True)
             appleid_report = json.loads((appleid_dir / 'report.json').read_text())
             appleid_dirs = []
