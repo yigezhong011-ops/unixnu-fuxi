@@ -814,26 +814,34 @@ bool allocDiagnosticMeta(Image &image, uint64_t bytes)
    kept for the life of the kernel: the rings are never torn down. */
 extern "C" void *fuxi_ipa_dma_alloc(size_t bytes, uint64_t *phys)
 {
-    IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-        kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
-                         static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
-        bytes, 0x00000000fffff000ull);
-    if (!buffer || buffer->prepare() != kIOReturnSuccess) {
-        if (buffer) buffer->release();
-        return nullptr;
-    }
-    IOByteCount contiguous = 0;
-    const uint64_t pa = buffer->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
-    void *va = buffer->getBytesNoCopy();
-    if (!va || !pa || contiguous < bytes || pa < 0x80000000ull || pa + bytes > 0x100000000ull) {
-        printf("FUXI_MODEM: ipa-data dma pa %#llx contiguous %llu not usable\n", (unsigned long long)pa,
-               (unsigned long long)contiguous);
+    /* data2: 260 KiB contiguous below 4 GiB failed with no address at all, so the size is smaller now (68 KiB) and
+       each try says why it failed: first below 4 GiB, then anywhere (usable only if it lands inside the window). */
+    static const uint64_t masks[] = {0x00000000fffff000ull, 0xfffffffffffff000ull};
+    for (unsigned i = 0; i < 2; ++i) {
+        IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+                             static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+            bytes, masks[i]);
+        if (!buffer) {printf("FUXI_MODEM: ipa-data dma try %u: no buffer (%zu B)\n", i, bytes); continue;}
+        const IOReturn prep = buffer->prepare();
+        if (prep != kIOReturnSuccess) {
+            printf("FUXI_MODEM: ipa-data dma try %u: prepare %#x\n", i, prep);
+            buffer->release();
+            continue;
+        }
+        IOByteCount contiguous = 0;
+        const uint64_t pa = buffer->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
+        void *va = buffer->getBytesNoCopy();
+        printf("FUXI_MODEM: ipa-data dma try %u: pa %#llx contiguous %llu va %p\n", i, (unsigned long long)pa,
+               (unsigned long long)contiguous, va);
+        if (va && pa && contiguous >= bytes && pa >= 0x80000000ull && pa + bytes <= 0x100000000ull) {
+            *phys = pa;
+            return va;
+        }
         buffer->complete();
         buffer->release();
-        return nullptr;
     }
-    *phys = pa;
-    return va;
+    return nullptr;
 }
 
 IOBufferMemoryDescriptor *allocSecurePage()

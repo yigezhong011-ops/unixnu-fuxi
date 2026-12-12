@@ -61,7 +61,7 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 #define FUXI_IPA_ENDP_STATUS(ep)   (0x1040u + 0x80u * (ep))
 
 /* Ring sizing: power of 2, 16-byte TRE/event elements (gsi_trans.c:74, gsi.c:103) */
-#define FUXI_IPA_RING_COUNT 64u
+#define FUXI_IPA_RING_COUNT 16u  /* data2: 64 (260 KiB) could not be allocated */
 #define FUXI_IPA_BUF_BYTES  2048u
 
 struct fuxi_gsi_tre {
