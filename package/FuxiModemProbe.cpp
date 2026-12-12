@@ -1958,6 +1958,16 @@ void serviceLink()
             printf("FUXI_MODEM: %u s: the link is %s, QRTR tx %u rx %u, servers %u, glink irqs %u\n", second,
                    status.ready ? "up" : "down", status.tx_packets, status.rx_packets,
                    status.qrtr_servers, gOwner.glink_irqs);
+            /* 12-12: after bring-up the detail below goes out every 30 s (fuxi-modem-report-every=N overrides; 1 is
+               the old every-second report). With the modem up it was about 15 lines a second on the serial console,
+               more than half of a five-minute log; the heartbeat above and the status line stay every second. */
+            static unsigned report_every = 0;
+            if (!report_every) {
+                unsigned arg = 0;
+                report_every = PE_parse_boot_argn("fuxi-modem-report-every", &arg, sizeof arg) && arg ? arg : 30;
+            }
+            const bool detail = second <= 90 || !(second % report_every);
+            if (detail)
             printf("FUXI_MODEM: %u s: glink rx %u tx %u data %u dropped %u unknown %u, fifo %u bytes, "
                    "channel up %u remote %u sent %u acked %u, our intents %u, their intents %u of which %u are held, "
                    "no room %u, too small %u, asked %u, done %u\n",
@@ -1969,6 +1979,7 @@ void serviceLink()
                    status.glink_rx_done);
             /* The name service's state: the modem's node id, and whether the answer to its HELLO is still
              * owed. If the answer never lands, the modem never announces its services. */
+            if (detail)
             printf("FUXI_MODEM: %u s: qrtr rx %u bad %u, hello got %u, reply owed %u to node %u port %u, "
                    "their node %u known %u, hello dropped %u\n",
                    second, status.qrtr_rx, status.qrtr_malformed, status.qrtr_hello_received,
@@ -1978,6 +1989,7 @@ void serviceLink()
              * RESUME_TX. A pending count that sits at the high watermark says the link is waiting for one.
              * The count is the sum over the destinations, and the number of them is beside it: a table that is
              * filling up is what stops the answers from going out. */
+            if (detail)
             printf("FUXI_MODEM: %u s: the qrtr flow has %u packets pending over %u destination(s), %u resumes sent, %u received\n",
                    second, status.qrtr_tx_pending, status.qrtr_tx_flows, status.qrtr_resumes_sent, status.qrtr_resumes_received);
             /* The modem's own state over SMP2P. The fatal bit says the modem died rather than stopped
@@ -1985,22 +1997,26 @@ void serviceLink()
                and a modem that is out of credit. */
             printf("FUXI_MODEM: %u s: the modem's status is ready %u, fatal %u, handover %u\n", second,
                    gOwner.smp2p_ready, gOwner.fatal, gOwner.handover);
-            if (status.last_unknown[0]) printf("FUXI_MODEM: %u s: the last unknown channel name is %s\n",
+            if (detail && status.last_unknown[0]) printf("FUXI_MODEM: %u s: the last unknown channel name is %s\n",
                                                 second, status.last_unknown);
             /* The service lookups that went out. The modem only publishes the services it is asked about, so a
              * lookup count of 0 with a live link means the modem's list was never asked for. */
+            if (detail)
             printf("FUXI_MODEM: %u s: the service lookups sent %u\n", second, status.qrtr_lookups);
             /* The lookups the modem answered. A lookup it did not answer is not counted, so this count says
              * whether the modem took the question at all. */
+            if (detail)
             printf("FUXI_MODEM: %u s: the service lookups answered %u\n", second, status.qrtr_lookups_answered);
             /* The service registry's locator: how often it was announced to the modem, and what the modem asked
              * of it. A request count that stays at zero says the modem never asked the locator. */
+            if (detail)
             printf("FUXI_MODEM: %u s: the locator was announced %u times, took %u requests, answered %u\n", second,
                    status.locator_announces, status.locator_requests, status.locator_answered);
             /* RMTFS: the same counts for the modem's remote file system, and what it moved through the
              * buffer. An open count of zero says the modem never asked for a file. */
             uint32_t rmtfs[7] = {};
             fuxi_rmtfs_counters(rmtfs, 7);
+            if (detail)
             printf("FUXI_MODEM: %u s: the rmtfs was announced %u times, took %u requests, answered %u; "
                    "opened %u closed %u, %u reads and %u writes of %u and %u sectors\n",
                    second, status.rmtfs_announces, status.rmtfs_requests, status.rmtfs_answered, rmtfs[0],
@@ -2010,6 +2026,7 @@ void serviceLink()
              * gate this service is behind. */
             uint32_t tftp[6] = {};
             fuxi_tftp_counters(tftp, 6);
+            if (detail)
             printf("FUXI_MODEM: %u s: the tftp was announced %u times, took %u requests and answered %u; "
                    "read %u times, %u bytes, refused %u and missing %u\n",
                    second, status.tftp_announces, status.tftp_requests, status.tftp_answered, tftp[2], tftp[3],
