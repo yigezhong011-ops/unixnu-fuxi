@@ -454,14 +454,15 @@ static unsigned gSimStartS;
 static bool gSimApps;
 // claude 12-11: per-tap samples of SpringBoard/backboardd and the GPU while an app opens (BootProcessProbe.c fuxi_tsim_probe).
 extern "C" {
-struct fuxi_tsim_proc { uint64_t main_cpu, proc_cpu; uint32_t main_state, running; int32_t main_trap; int pid; };
+struct fuxi_tsim_proc { uint64_t main_cpu, proc_cpu, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int pid; };
 void fuxi_tsim_probe(struct fuxi_tsim_proc out[2]);
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 }
 static constexpr unsigned kStallSamples = 25, kStallStepMs = 24;   // 0..600 ms after the tap
-struct StallSample { uint16_t t; uint16_t sbMain, sbProc, bbMain, bbProc; uint8_t sbSt, bbSt, sbRun, bbRun; int16_t sbTrap; uint16_t gpu, flips; };
+struct StallSample { uint16_t t; uint16_t sbMain, sbProc, bbMain, bbProc; uint8_t sbSt, bbSt, sbRun, bbRun; int16_t sbTrap; uint16_t gpu, flips; uint64_t sbPc, sbLr; };
 static StallSample gStall[kStallSamples];
 static unsigned gStallN;
+static uint32_t gStallSlide;
 static uint64_t gStallPrevSb[2], gStallPrevBb[2];
 static uint32_t gStallPrevGpu, gStallPrevFlips;
 static uint32_t stallGpuCount() { return &native_adreno_method_stats ? native_adreno_method_stats[5][0] + native_adreno_method_stats[19][0] : 0; }
@@ -482,6 +483,8 @@ static void stallSample(unsigned t, uint32_t flips) {
     s.bbMain = stallUs100(p[1].main_cpu, gStallPrevBb[0]); s.bbProc = stallUs100(p[1].proc_cpu, gStallPrevBb[1]);
     s.sbSt = (uint8_t)p[0].main_state; s.bbSt = (uint8_t)p[1].main_state;
     s.sbRun = (uint8_t)p[0].running; s.bbRun = (uint8_t)p[1].running; s.sbTrap = (int16_t)p[0].main_trap;
+    s.sbPc = p[0].main_pc; s.sbLr = p[0].main_lr;
+    if (p[0].slide) gStallSlide = p[0].slide;
     s.gpu = (uint16_t)(gpu - gStallPrevGpu); s.flips = (uint16_t)(flips - gStallPrevFlips);
     gStallPrevGpu = gpu; gStallPrevFlips = flips;
     if (gStallN < kStallSamples) gStall[gStallN++] = s;
@@ -502,6 +505,15 @@ static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
                        s.bbMain / 10, s.bbMain % 10, (s.bbSt & 4) ? 'R' : 'W', s.bbProc / 10, s.bbProc % 10, s.bbRun, s.gpu, s.flips);
     }
     printf("%s\n", line);
+    char pcLine[1200];
+    int pat = snprintf(pcLine, sizeof pcLine, "[fuxi-tsim-pc] app %u slide=0x%x:", k, gStallSlide);
+    for (unsigned i = 0; i < gStallN && pat < (int)sizeof pcLine - 56; ++i) {
+        const StallSample &s = gStall[i];
+        if (s.t < gapAt || s.t > gapAt + gap + kStallStepMs) continue;
+        pat += snprintf(pcLine + pat, sizeof pcLine - (size_t)pat, " %u|%llx/%llx",
+                        s.t, (unsigned long long)s.sbPc, (unsigned long long)s.sbLr);
+    }
+    printf("%s\n", pcLine);
 }           // fuxi-tsim >= 1000: app open/close mode, starting at (value - 1000) s
 extern "C" volatile uint32_t native_legacy_direct[14];   // LegacyDisplayProbe: [0] is the display flip count
 static uint64_t gSimBaseAbs;   // the touch loop's start: the arch counter keeps running from power-on (fastboot time included)
