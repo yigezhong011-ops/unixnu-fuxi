@@ -945,11 +945,49 @@ static void run_http_server(uint16_t port) {
 #include <spawn.h>
 #include <sys/wait.h>
 
+#include <netdb.h>
+#include <poll.h>
+
+// sapd builds its signer once at start with no timeout. Started before Wi-Fi is up,
+// that first setup hangs while holding its lock, and every /sign then waits on it.
+// So wait until fpinit.itunes.apple.com:443 answers (or 300 s pass) before spawning it.
+static bool fuxi_store_host_reachable(void) {
+    struct addrinfo hints = {}, *res = nullptr;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo("fpinit.itunes.apple.com", "443", &hints, &res) != 0 || !res) return false;
+    bool ok = false;
+    for (struct addrinfo *ai = res; ai && !ok; ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+        int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (rc == 0) {
+            ok = true;
+        } else if (errno == EINPROGRESS) {
+            struct pollfd pfd = { fd, POLLOUT, 0 };
+            if (poll(&pfd, 1, 5000) == 1) {
+                int err = 0; socklen_t len = sizeof(err);
+                ok = getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+            }
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return ok;
+}
+
 static void *sapd_supervisor(void *) {
     const char *sapd_path = "/usr/libexec/sapd";
     if (access(sapd_path, X_OK) != 0) {
         fprintf(stderr, "[fpengine] sapd not executable at %s (errno=%d)\n", sapd_path, errno);
         return nullptr;
+    }
+    {
+        int waited = 0;
+        while (waited < 300 && !fuxi_store_host_reachable()) { sleep(3); waited += 3; }
+        fprintf(stderr, "[fpengine] store host %s after %d s; starting sapd\n",
+                waited < 300 ? "reachable" : "still unreachable", waited);
     }
     for (;;) {
         pid_t pid = 0;

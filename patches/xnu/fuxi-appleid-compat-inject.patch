@@ -51,9 +51,9 @@ index 2467b24..a7f393b 100644
 +							imgp->ip_fuxi_compat = "/usr/lib/libFuxiAppleID.dylib";
 +						}
 +					}
-+					if (imgp->ip_fuxi_compat == NULL) {   /* baseband Fake Boot also runs in abm-helper (hakios inject_bb26) */
++					if (imgp->ip_fuxi_compat == NULL) {   /* abm-helper (baseband) and amsengagementd (App Store AMS/Mescal) */
 +						size_t nlen = strlen(fpath);
-+						if (nlen > 11 && strcmp(fpath + nlen - 11, "/abm-helper") == 0) {
++						if ((nlen > 11 && strcmp(fpath + nlen - 11, "/abm-helper") == 0) || (nlen > 15 && strcmp(fpath + nlen - 15, "/amsengagementd") == 0)) {
 +							imgp->ip_fuxi_compat = "/usr/lib/libFuxiAppleID.dylib";
 +						}
 +					}
