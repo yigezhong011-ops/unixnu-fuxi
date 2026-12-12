@@ -795,7 +795,25 @@ static void *fuxiAodReport(void *unused) {
     }
     return NULL;
 }
+static id (*fuxiOrigHdrMetalCtxInit)(id, SEL);
+static id fuxiHdrMetalCtxInit(id self, SEL cmd) {
+    // Ported from Mrioosts/UniXNU-fuxi daac3e6: AdrenoMetal lacks MTLArgumentEncoder,
+    // so returning nil from -[HDRMetalContext init] triggers ImageIO's built-in SIMD fallback cleanly.
+    (void)cmd;
+    if (self) CFRelease((__bridge CFTypeRef)self);
+    return nil;
+}
+static void fuxiHookImageIOHdr(void) {
+    if (fuxiOrigHdrMetalCtxInit) return;
+    Class cls = objc_getClass("HDRMetalContext");
+    if (!cls) return;
+    Method m = class_getInstanceMethod(cls, sel_registerName("init"));
+    if (m && method_getNumberOfArguments(m) == 2) {
+        fuxiOrigHdrMetalCtxInit = (id (*)(id, SEL))method_setImplementation(m, (IMP)fuxiHdrMetalCtxInit);
+    }
+}
 __attribute__((constructor)) static void fuxiStatusBarLayout(void) {
+    fuxiHookImageIOHdr();
     if (!strcmp(getprogname(), "backboardd")) {
         fuxiHookAod();
         for (int i = 1; i <= 20; ++i)
@@ -810,7 +828,7 @@ __attribute__((constructor)) static void fuxiStatusBarLayout(void) {
     fuxiHookStatusBars();
     // StatusKitUI may load after this plugin: retry a few times on the main queue (no work inside dyld callbacks).
     for (int i = 1; i <= 5; ++i)
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ fuxiHookStatusBars(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ fuxiHookStatusBars(); fuxiHookImageIOHdr(); });
 }
 '''
     return source
@@ -1010,6 +1028,30 @@ def main():
                 )
                 if old_cb_enqueue in updated:
                     updated = updated.replace(old_cb_enqueue, new_cb_enqueue, 1)
+                # Ported from Mrioosts/UniXNU-fuxi a79d89c: reject ImageIO.framework metallib / binary archive
+                # on first-call -[HDRMetalContext init] so even the very first HDR decode falls back to SIMD cleanly.
+                old_lib_file = (
+                    '- (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {\n'
+                    ' NSData *bytes=path?[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error]:nil;'
+                )
+                new_lib_file = (
+                    '- (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {\n'
+                    ' if(path && [path containsString:@"/ImageIO.framework/"]){if(error)*error=nbError(@"ImageIO HDR Metal disabled on AdrenoMetal");return nil;}\n'
+                    ' NSData *bytes=path?[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error]:nil;'
+                )
+                if old_lib_file in updated:
+                    updated = updated.replace(old_lib_file, new_lib_file, 1)
+                old_bin_arch = (
+                    '- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {\n'
+                    ' if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}'
+                )
+                new_bin_arch = (
+                    '- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {\n'
+                    ' if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}\n'
+                    ' if(d.url && d.url.path && [d.url.path containsString:@"/ImageIO.framework/"]){if(error)*error=nbError(@"ImageIO HDR Metal disabled on AdrenoMetal");return nil;}'
+                )
+                if old_bin_arch in updated:
+                    updated = updated.replace(old_bin_arch, new_bin_arch, 1)
                 if updated != text:
                     restores.append((frontend, text))
                     frontend.write_text(updated)
