@@ -126,7 +126,7 @@ static void bb_pdp_receive(uint32_t mux, const uint8_t *ip, uint32_t n, uint32_t
   if (mbuf_allocpacket(MBUF_DONTWAIT, n, nullptr, &m) || !m) return;
   if (mbuf_copyback(m, 0, n, ip, MBUF_DONTWAIT)) { mbuf_freem(m); return; }
   mbuf_pkthdr_setrcvif(m, p->ifp);
-  mbuf_pkthdr_setheader(m, nullptr);
+  mbuf_pkthdr_setheader(m, mbuf_data(m));  // xigua: the flowswitch reads the header pointer
   bpf_tap_in(p->ifp, DLT_RAW, m, nullptr, 0);
   ifnet_stat_increment_param inc = {};
   inc.packets_in = 1; inc.bytes_in = n;

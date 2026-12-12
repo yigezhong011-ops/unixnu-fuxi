@@ -128,7 +128,7 @@ static int fuxi_gsi_wait_state(vm_offset_t gsi, uint32_t reg_off, uint32_t want_
     return -1;
 }
 
-static int fuxi_gsi_setup_pair(vm_offset_t gsi, uint32_t ch, uint32_t ev, int toward_ipa,
+static int fuxi_gsi_setup_pair(vm_offset_t gsi, uint32_t ch, uint32_t ev, int toward_ipa, uint32_t tlv_count,
                                uint64_t tre_pa, uint64_t ev_pa)
 {
     const uint32_t ring_bytes = FUXI_IPA_RING_COUNT * 16u;
@@ -142,13 +142,14 @@ static int fuxi_gsi_setup_pair(vm_offset_t gsi, uint32_t ch, uint32_t ev, int to
     fuxi_dp_wr(gsi, FUXI_GSI_EV_CNTXT_2(ev), (uint32_t)ev_pa);
     fuxi_dp_wr(gsi, FUXI_GSI_EV_CNTXT_3(ev), (uint32_t)(ev_pa >> 32));
     fuxi_dp_wr(gsi, FUXI_GSI_EV_CNTXT_4(ev), 0u);
-    fuxi_dp_wr(gsi, FUXI_GSI_EV_CNTXT_8(ev), 0u); /* no IRQ moderation while polling */
+    /* EV_MODT = GSI_EVT_RING_INT_MODT (32), EV_MODC = 1, and CNTXT_9..13 zero, as gsi_evt_ring_program */
+    fuxi_dp_wr(gsi, FUXI_GSI_EV_CNTXT_8(ev), 32u | (1u << 16));
     fuxi_dp_wr(gsi, FUXI_GSI_EV_CNTXT_9(ev), 0u);
+    for (uint32_t w = 0x28u; w <= 0x34u; w += 4u) fuxi_dp_wr(gsi, 0x1c000u + 0x80u * ev + w, 0u); /* EV_CH_E_CNTXT_10..13 */
     __asm__ volatile("dsb sy" ::: "memory");
     /* Arm event ring doorbell to last slot */
     const uint64_t ev_db = ev_pa + (uint64_t)(FUXI_IPA_RING_COUNT - 1u) * 16u;
     fuxi_dp_wr(gsi, FUXI_GSI_EV_DOORBELL_0(ev), (uint32_t)ev_db);
-    fuxi_dp_wr(gsi, FUXI_GSI_EV_DOORBELL_0(ev) + 4u, (uint32_t)(ev_db >> 32));
 
     /* 2. Allocate channel (GSI_CH_ALLOCATE = 0, gsi_reg.h:190) */
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CMD, (ch & 0xffu) | (0u << 24));
@@ -159,7 +160,14 @@ static int fuxi_gsi_setup_pair(vm_offset_t gsi, uint32_t ch, uint32_t ev, int to
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CNTXT_1(ch), (ring_bytes & 0xffffffu) | ((ev & 0xffu) << 24));
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CNTXT_2(ch), (uint32_t)tre_pa);
     fuxi_dp_wr(gsi, FUXI_GSI_CH_CNTXT_3(ch), (uint32_t)(tre_pa >> 32));
-    fuxi_dp_wr(gsi, FUXI_GSI_CH_QOS(ch), 1u); /* WRR_WEIGHT = 1 */
+    /* gsi_channel_program for v5.5: WRR_WEIGHT 0, PREFETCH_MODE = ESCAPE_BUF_ONLY (1, bits 13:10), DB_IN_BYTES (bit 24) */
+    fuxi_dp_wr(gsi, FUXI_GSI_CH_QOS(ch), (1u << 10) | (1u << 24));
+    /* GPI scratch (struct gsi_channel_scratch_gpi): word3 bits 31:16 max_outstanding_tre = tlv_count * 16,
+       word4 bits 31:16 outstanding_threshold = 2 * 16; SCRATCH_3 keeps its own bits 15:0, as mainline does. */
+    fuxi_dp_wr(gsi, 0x1404cu + 0x80u * ch, 0u);
+    fuxi_dp_wr(gsi, 0x14050u + 0x80u * ch, 0u);
+    fuxi_dp_wr(gsi, 0x14054u + 0x80u * ch, (tlv_count * 16u) << 16);
+    fuxi_dp_wr(gsi, 0x14058u + 0x80u * ch, (32u << 16) | (fuxi_dp_rd(gsi, 0x14058u + 0x80u * ch) & 0xffffu));
     __asm__ volatile("dsb sy" ::: "memory");
 
     /* 3. Start channel (GSI_CH_START = 1, gsi_reg.h:191) -> CHSTATE_STARTED = 2 */
@@ -227,9 +235,9 @@ static void fuxi_ipa_data_setup(void)
     fuxi_dp_wr(r, FUXI_IPA_ENDP_STATUS(FUXI_IPA_V55_RX_EP), 0u);
     __asm__ volatile("dsb sy" ::: "memory");
 
-    int rc_tx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_TX_CH, FUXI_IPA_V55_TX_EV, 1,
+    int rc_tx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_TX_CH, FUXI_IPA_V55_TX_EV, 1, 25u /* tlv_count, ipa_data-v5.5.c */,
                                     fuxi_ipa_dp.tx_tre_pa, fuxi_ipa_dp.tx_ev_pa);
-    int rc_rx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH, FUXI_IPA_V55_RX_EV, 0,
+    int rc_rx = fuxi_gsi_setup_pair(fuxi_ipa_dp.gsi_reg, FUXI_IPA_V55_RX_CH, FUXI_IPA_V55_RX_EV, 0, 9u /* tlv_count */,
                                     fuxi_ipa_dp.rx_tre_pa, fuxi_ipa_dp.rx_ev_pa);
     printf("FUXI_MODEM: ipa-data gsi setup tx(ch11)=%d rx(ch1)=%d dma=%#llx\n",
            rc_tx, rc_rx, (unsigned long long)fuxi_ipa_dp.dma_phys);
@@ -246,7 +254,6 @@ static void fuxi_ipa_data_setup(void)
     fuxi_ipa_dp.rx_prod = FUXI_IPA_RING_COUNT - 1u;
     const uint64_t rx_db = fuxi_ipa_dp.rx_tre_pa + (uint64_t)fuxi_ipa_dp.rx_prod * 16u;
     fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_CH_DOORBELL_0(FUXI_IPA_V55_RX_CH), (uint32_t)rx_db);
-    fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_CH_DOORBELL_0(FUXI_IPA_V55_RX_CH) + 4u, (uint32_t)(rx_db >> 32));
     fuxi_ipa_dp.ready = 1;
 }
 
@@ -272,7 +279,6 @@ static int fuxi_ipa_data_send(uint32_t mux, const uint8_t *ip, uint32_t length)
     fuxi_ipa_dp.tx_prod = (fuxi_ipa_dp.tx_prod + 1u) & (FUXI_IPA_RING_COUNT - 1u);
     const uint64_t db = fuxi_ipa_dp.tx_tre_pa + (uint64_t)fuxi_ipa_dp.tx_prod * 16u;
     fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_CH_DOORBELL_0(FUXI_IPA_V55_TX_CH), (uint32_t)db);
-    fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_CH_DOORBELL_0(FUXI_IPA_V55_TX_CH) + 4u, (uint32_t)(db >> 32));
     fuxi_ipa_dp.tx_ok++;
     return 0;
 }
@@ -324,13 +330,11 @@ static void fuxi_ipa_data_poll(void (*receiver)(uint32_t, const uint8_t *, uint3
             fuxi_ipa_dp.rx_prod = (tre_idx + 1u) & (FUXI_IPA_RING_COUNT - 1u);
             const uint64_t rx_db = fuxi_ipa_dp.rx_tre_pa + (uint64_t)fuxi_ipa_dp.rx_prod * 16u;
             fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_CH_DOORBELL_0(FUXI_IPA_V55_RX_CH), (uint32_t)rx_db);
-            fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_CH_DOORBELL_0(FUXI_IPA_V55_RX_CH) + 4u, (uint32_t)(rx_db >> 32));
         }
 
         fuxi_ipa_dp.rx_ev_cons = (fuxi_ipa_dp.rx_ev_cons + 1u) & (FUXI_IPA_RING_COUNT - 1u);
         const uint64_t ev_db = fuxi_ipa_dp.rx_ev_pa + (uint64_t)ev_i * 16u;
         fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_EV_DOORBELL_0(FUXI_IPA_V55_RX_EV), (uint32_t)ev_db);
-        fuxi_dp_wr(fuxi_ipa_dp.gsi_reg, FUXI_GSI_EV_DOORBELL_0(FUXI_IPA_V55_RX_EV) + 4u, (uint32_t)(ev_db >> 32));
     }
 }
 
