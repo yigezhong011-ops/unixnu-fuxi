@@ -25,3 +25,4 @@ fuxi-bluetooth-runtime.patch
 fuxi-baseband-fw-mount.patch
 fuxi-vmm-present-proc-filter.patch
 fuxi-appleid-compat-inject.patch
+fuxi-adhoc-appbundles.patch
