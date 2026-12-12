@@ -141,6 +141,10 @@ text_fixups = [
   # Claude 12-11 (Gemini 12:05 plan, step 1): capabilities::abs::shouldBlockResets() in libTelephonyCapabilities (24A446 VA 0x1cd3b2448,
   # file offset 0x4fb2448 in subcache .19) returns 1 (mov w0,#1; ret), so kCarrierBundleChange and Crash Recovery resets are blocked (test only).
   "dyld_shared_cache_arm64e.19,4fb2448,28f60cf008411f91,20008052c0035fd6",
+  # Claude 12-12: CommCenter (24A446) handleiRatChanged drops the kDataContextBB data iRat event when the baseband is not online yet
+  # (13.9 s, ours comes online at 14.7 s) and never re-sends it, so every activateConnection says "context is not assigned".
+  # The branch into the online check (0x10008e1dc cbz w8) becomes a nop: the event is always handled.
+  "CommCenter,8e1dc,68040034,1f2003d5",
 ]
 kernel_args = [
   "debug=0x14e",
