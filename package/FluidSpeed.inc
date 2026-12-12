@@ -28,10 +28,20 @@ static CAFrameRateRange full(id, SEL) { CAFrameRateRange r = {80, 120, 120}; ret
 static bool hooked;
 static bool wantRate;   // fuxi-fluid-rate=1: also the 120 Hz frame-rate getters (crashed SpringBoard in mix9fl)
 
-static void swap(Class c, const char *name, IMP mine, IMP *orig) {
-    Method m = c ? class_getInstanceMethod(c, sel_registerName(name)) : nullptr;
+// Replace a getter on this class only, and only when its return type is the one the replacement returns.
+// class_replaceMethod adds the method to c when c inherits it, so a superclass (PTSettings) is never changed;
+// the inherited implementation is kept as the original to call.
+static void swap(Class c, const char *name, IMP mine, IMP *orig, char ret) {
+    SEL sel = sel_registerName(name);
+    Method m = c ? class_getInstanceMethod(c, sel) : nullptr;
     if (!m) return;
-    IMP old = method_setImplementation(m, mine);
+    const char *types = method_getTypeEncoding(m);
+    if (!types || types[0] != ret) {
+        os_log(OS_LOG_DEFAULT, "fuxi fluid: %{public}s %{public}s returns %{public}s, not replaced", class_getName(c), name, types ? types : "?");
+        return;
+    }
+    IMP old = method_getImplementation(m);
+    class_replaceMethod(c, sel, mine, types);
     if (orig) *orig = old;
 }
 
@@ -41,16 +51,16 @@ static bool hook() {
     Class anim = objc_getClass("SBFAnimationSettings");
     if (!fluid) return false;
     if (scale < 0.999) {
-        swap(fluid, "response", (IMP)response, &origResponse);
-        swap(fluid, "settlingDuration", (IMP)settling, &origSettling);
-        swap(anim, "duration", (IMP)duration, &origDuration);
+        swap(fluid, "response", (IMP)response, &origResponse, 'd');
+        swap(fluid, "settlingDuration", (IMP)settling, &origSettling, 'd');
+        swap(anim, "duration", (IMP)duration, &origDuration, 'd');
     }
     // mix9fl (12-12): with the three frame-rate getters replaced as well SpringBoard crashed twice at boot and launchd
     // rebooted userspace (black screen). Frame rates are left to iOS until each getter is tried on its own.
     if (wantRate) {
-        swap(fluid, "frameRateRange", (IMP)full, nullptr);
-        swap(fluid, "preferredFrameRateRange", (IMP)full, nullptr);
-        swap(anim, "preferredFrameRateRange", (IMP)full, nullptr);
+        swap(fluid, "frameRateRange", (IMP)full, nullptr, '{');
+        swap(fluid, "preferredFrameRateRange", (IMP)full, nullptr, '{');
+        swap(anim, "preferredFrameRateRange", (IMP)full, nullptr, '{');
     }
     hooked = true;
     os_log(OS_LOG_DEFAULT, "fuxi fluid: SpringBoard animations at %d %% time, 120 Hz (hooked)", (int)(scale * 100));
