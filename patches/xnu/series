@@ -26,4 +26,3 @@ fuxi-baseband-fw-mount.patch
 fuxi-vmm-present-proc-filter.patch
 fuxi-appleid-compat-inject.patch
 fuxi-adhoc-appbundles.patch
-bindfs-stable-fsid-uuid-and-ls-store-persist.patch
