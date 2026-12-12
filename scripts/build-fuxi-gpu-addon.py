@@ -831,6 +831,9 @@ __attribute__((constructor)) static void fuxiStatusBarLayout(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ fuxiHookStatusBars(); fuxiHookImageIOHdr(); });
 }
 '''
+    snap_inc = Path(__file__).resolve().parent.parent / 'package/SnapshotFormat.inc'
+    if snap_inc.is_file():
+        source = source + '\n' + snap_inc.read_text()
     return source
 
 
@@ -1072,6 +1075,9 @@ def main():
                     '        // The stored option values and the framebuffer branch are addresses of iPadOS 27\'s QuartzCore (24A446).'
                 )
                 adapted = adapt_fuxi_plugin(text.replace(old_qc, new_qc, 1))
+                dl_inc = device / 'package/DisplayLinks.inc'
+                if dl_inc.is_file():
+                    adapted = adapted + '\n' + dl_inc.read_text()
                 restores.append((plugin_mm, text))
                 plugin_mm.write_text(adapted)
 
