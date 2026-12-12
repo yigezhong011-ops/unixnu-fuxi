@@ -33,11 +33,12 @@
 
 #define CBD_EP_EMBEDDED 4u
 #define CBD_EP_INTERFACE 1u
-#define CBD_IPA_AP_MODEM_TX 1u        /* IPA v4.2 endpoint ids (ipa_data-v4.2.c), as coachz_ipa_qmi.h has them */
-#define CBD_IPA_AP_MODEM_RX 9u
+#define CBD_IPA_AP_MODEM_TX 2u        /* SM8550 IPA v5.5 (torvalds/linux ipa_data-v5.5.c:113,138) */
+#define CBD_IPA_AP_MODEM_RX 23u
 #define CBD_LLP_RAW_IP 2u
 #define CBD_DAP_QMAP 5u
 #define CBD_DAP_QMAPV4 8u
+#define CBD_DAP_QMAPV5 9u
 #define CBD_DL_MAX_DATAGRAMS 32u
 #define CBD_DL_MAX_SIZE 32768u
 

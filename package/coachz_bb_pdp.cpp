@@ -70,6 +70,13 @@ static errno_t bb_pdp_plumb(ifnet_t ifp, protocol_family_t family)
 static errno_t bb_pdp_ioctl(ifnet_t ifp, unsigned long cmd, void *data)
 {
   switch (cmd) {
+    case SIOCGIFDEVMTU: {  // breezeczz/unixnu-xigua 424863b: the flowswitch asks for the device MTU range
+      auto *ifr = static_cast<ifreq *>(data);
+      ifr->ifr_devmtu.ifdm_current = ifnet_mtu(ifp);
+      ifr->ifr_devmtu.ifdm_min = 1280;
+      ifr->ifr_devmtu.ifdm_max = 1492;
+      return 0;
+    }
     case SIOCSIFMTU: {
       const int mtu = static_cast<ifreq *>(data)->ifr_mtu;
       if (mtu < 1280 || mtu > 1492) return EINVAL;
@@ -98,6 +105,13 @@ static errno_t bb_pdp_output(ifnet_t ifp, mbuf_t m)
   p->tail = m; p->queued++;
   IOLockUnlock(bb_pdp_lock);
   return 0;
+}
+// The non-legacy (start) model, which lets Skywalk attach a flowswitch to pdp_ip (xigua 424863b): the stack
+// queues on the ifnet and calls start, which moves the packets into the same queue the legacy output used.
+static void bb_pdp_start(ifnet_t ifp)
+{
+  mbuf_t m = nullptr;
+  while (!ifnet_dequeue(ifp, &m) && m) { (void)bb_pdp_output(ifp, m); m = nullptr; }
 }
 static void bb_pdp_receive(uint32_t mux, const uint8_t *ip, uint32_t n, uint32_t version)
 {
@@ -130,12 +144,16 @@ static void bb_pdp_init()
   printf("COACHZ pdp: protocol plumbers IPv4 %d IPv6 %d\n", ipv4, ipv6);
   for (uint32_t i = 0; i < CBP_INTERFACES; i++) {
     auto *p = &bb_pdp_ifaces[i];
+    char uniqueid[16];
+    snprintf(uniqueid, sizeof uniqueid, "pdp_ip%u", i);
     ifnet_init_eparams init = {};
     init.ver = IFNET_INIT_CURRENT_VERSION; init.len = sizeof init;
-    init.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO;
+    init.uniqueid = uniqueid; init.uniqueid_len = static_cast<uint32_t>(strlen(uniqueid));
+    init.flags = 0;
+    init.sndq_maxlen = 128;
     init.name = "pdp_ip"; init.unit = i;
     init.family = IFNET_FAMILY_CELLULAR; init.type = IFT_CELLULAR; init.softc = p;
-    init.output = bb_pdp_output; init.demux = bb_pdp_demux;
+    init.start = bb_pdp_start; init.demux = bb_pdp_demux;
     init.add_proto = bb_pdp_add_proto; init.del_proto = bb_pdp_del_proto; init.ioctl = bb_pdp_ioctl;
     errno_t error = ifnet_allocate_extended(&init, &p->ifp);
     if (!error) {
@@ -167,8 +185,10 @@ static void bb_pdp_poll()
         bb_pdp_owners[i] != (1u + bb_qmux.client[i].cid + (uint32_t(bb_qmux.client[i].channel) << 8)))
       bzero(&bb_pdp_clients[i], sizeof bb_pdp_clients[i]);
   }
+  const bool dap_ok = bb_data.ul_dap == bb_data.dl_dap &&
+    (bb_data.ul_dap == CBD_DAP_QMAP || bb_data.ul_dap == CBD_DAP_QMAPV4 || bb_data.ul_dap == CBD_DAP_QMAPV5);
   const bool ready = bb_data.step == CBD_DONE && !bb_data.dpm_error && !bb_data.wda_error &&
-    bb_data.llp == CBD_LLP_RAW_IP && bb_data.ul_dap == CBD_DAP_QMAPV4 && bb_data.dl_dap == CBD_DAP_QMAPV4;
+    bb_data.llp == CBD_LLP_RAW_IP && dap_ok;
   for (uint32_t i = 0; i < CBP_INTERFACES; i++) active[i] = ready ? cbp_active_families(bb_pdp_clients, CBQ_MAX_CLIENTS, i + 1u) : 0;
   IOLockUnlock(bb_lock);
   for (uint32_t i = 0; i < CBP_INTERFACES; i++) {
