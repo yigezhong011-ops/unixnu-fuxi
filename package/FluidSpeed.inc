@@ -22,7 +22,8 @@ static IMP origResponse, origSettling, origDuration;
 static double response(id self, SEL sel) { return ((double (*)(id, SEL))origResponse)(self, sel) * scale; }
 static double settling(id self, SEL sel) { return ((double (*)(id, SEL))origSettling)(self, sel) * scale; }
 static double duration(id self, SEL sel) { return ((double (*)(id, SEL))origDuration)(self, sel) * scale; }
-static CAFrameRateRange full(id, SEL) { return CAFrameRateRangeMake(80, 120, 120); }
+// QuartzCore is not linked into the plugin: build the struct by hand ({minimum, maximum, preferred}).
+static CAFrameRateRange full(id, SEL) { CAFrameRateRange r = {80, 120, 120}; return r; }
 static bool hooked;
 
 static void swap(Class c, const char *name, IMP mine, IMP *orig) {
