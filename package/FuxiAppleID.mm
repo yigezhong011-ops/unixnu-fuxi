@@ -1419,8 +1419,10 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
                !strcmp(prog, "amsengagementd") || !strcmp(prog, "AppStore")) {
         void *h = dlopen("/usr/lib/libRedwoodStore.dylib", RTLD_NOW);
         os_log(gLog, "FuxiAppleID: %{public}s dlopen(libRedwoodStore.dylib) -> %p err=%{public}s", prog, h, h ? "ok" : (dlerror() ?: "?"));
-        if (h) return;
-        gRoles = kRoleKeychain | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal;
+        /* Redwood owns bag shim + Mescal (via sapd :8099). Its anisette hooks stay off without
+         * anisette_url.txt, so keep our keychain + anisette roles alongside it. */
+        gRoles = h ? (kRoleKeychain | kRoleAnisette)
+                   : (kRoleKeychain | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal);
     } else if (!strcmp(prog, "appleaccountd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     } else if (!strcmp(prog, "Preferences")) {
