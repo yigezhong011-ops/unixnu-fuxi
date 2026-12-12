@@ -815,7 +815,7 @@ bool allocDiagnosticMeta(Image &image, uint64_t bytes)
 extern "C" void *fuxi_ipa_dma_alloc(size_t bytes, uint64_t *phys)
 {
     /* data2: 260 KiB contiguous below 4 GiB failed with no address at all, so the size is smaller now (68 KiB) and
-       each try says why it failed: first below 4 GiB, then anywhere (usable only if it lands inside the window). */
+       each try says why it failed: first below 4 GiB, then anywhere (the bypass bank is SCTLR=0, SmmuBypass.h: every PA the SMMU width allows passes, not only the 0x80000000 range given to smmu_plan_bypass, which is only a width check). */
     static const uint64_t masks[] = {0x00000000fffff000ull, 0xfffffffffffff000ull};
     for (unsigned i = 0; i < 2; ++i) {
         IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
@@ -834,7 +834,7 @@ extern "C" void *fuxi_ipa_dma_alloc(size_t bytes, uint64_t *phys)
         void *va = buffer->getBytesNoCopy();
         printf("FUXI_MODEM: ipa-data dma try %u: pa %#llx contiguous %llu va %p\n", i, (unsigned long long)pa,
                (unsigned long long)contiguous, va);
-        if (va && pa && contiguous >= bytes && pa >= 0x80000000ull && pa + bytes <= 0x100000000ull) {
+        if (va && pa && contiguous >= bytes && pa + bytes <= (1ull << 40)) {   /* bank is SCTLR=0 pass-through: any 40-bit PA */
             *phys = pa;
             return va;
         }
