@@ -88,10 +88,37 @@ def main():
     subprocess.run(['codesign', '--verify', '--strict', str(dylib)], check=True)
     dylib_cdhash = cdhash_of(dylib)
 
+    # 12-12 (Claude): libRedwoodStore.dylib, ported verbatim from hakios inject_store26.m.
+    # Carries the ISAMSBagShim absinthe-requests fallback (fixes "bag did not contain request definitions").
+    rw_src = Path(__file__).resolve().parent.parent / 'package' / 'RedwoodStore' / 'inject_store26.m'
+    rw_dylib = lib_dir / 'libRedwoodStore.dylib'
+    subprocess.run([
+        'xcrun', 'clang',
+        '-target', 'arm64e-apple-ios27.0',
+        '-isysroot', sdk,
+        '-dynamiclib', '-O2', '-g0', '-fobjc-arc',
+        '-I', str(rw_src.parent),
+        '-Wl,-not_for_dyld_shared_cache',
+        '-install_name', '/usr/lib/libRedwoodStore.dylib',
+        str(rw_src),
+        '-framework', 'Foundation', '-framework', 'CoreFoundation', '-framework', 'Security',
+        '-lpthread', '-o', str(rw_dylib),
+    ], check=True)
+    rw_dylib.chmod(0o755)
+    subprocess.run([
+        'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+        '--identifier', 'org.unixnu.fuxi.redwoodstore', str(rw_dylib),
+    ], check=True)
+    subprocess.run(['codesign', '--verify', '--strict', str(rw_dylib)], check=True)
+    rw_cdhash = cdhash_of(rw_dylib)
+
     # Merged into bluetooth-lib/ -> union-mounted over /usr/lib by fuxi-bluetooth-runtime.patch.
     directories = {'bluetooth-lib': 'lib'}
-    files = {'lib/libFuxiAppleID.dylib': hashlib.sha256(dylib.read_bytes()).hexdigest()}
-    cdhashes = {'libFuxiAppleID.dylib': dylib_cdhash}
+    files = {
+        'lib/libFuxiAppleID.dylib': hashlib.sha256(dylib.read_bytes()).hexdigest(),
+        'lib/libRedwoodStore.dylib': hashlib.sha256(rw_dylib.read_bytes()).hexdigest(),
+    }
+    cdhashes = {'libFuxiAppleID.dylib': dylib_cdhash, 'libRedwoodStore.dylib': rw_cdhash}
 
     relay = args.absinthe_relay.strip()
     if relay:
