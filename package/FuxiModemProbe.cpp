@@ -808,6 +808,34 @@ bool allocDiagnosticMeta(Image &image, uint64_t bytes)
    port's equivalent of that coherence is the cleanToPoc the caller does. The uncacheable mapping
    (kIOMapInhibitCache, which becomes MAP_MEM_IO and VM_WIMG_IO) was tried on the device on
    2026-11-20 and the modem's thread never got past the allocation, so it is not used. */
+/* 12-12: DMA memory for the IPA data rings (fuxi_ipa_data.h). IOMallocContiguous fails on this port (data1:
+   IOMallocContiguous(266240) failed), so this is the allocation allocSecurePage below already makes, kept below 4 GiB
+   because ipaSmmuBypass puts the IPA's streams in pass-through for 0x80000000..0xffffffff only. The descriptor is
+   kept for the life of the kernel: the rings are never torn down. */
+extern "C" void *fuxi_ipa_dma_alloc(size_t bytes, uint64_t *phys)
+{
+    IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) |
+                         static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+        bytes, 0x00000000fffff000ull);
+    if (!buffer || buffer->prepare() != kIOReturnSuccess) {
+        if (buffer) buffer->release();
+        return nullptr;
+    }
+    IOByteCount contiguous = 0;
+    const uint64_t pa = buffer->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
+    void *va = buffer->getBytesNoCopy();
+    if (!va || !pa || contiguous < bytes || pa < 0x80000000ull || pa + bytes > 0x100000000ull) {
+        printf("FUXI_MODEM: ipa-data dma pa %#llx contiguous %llu not usable\n", (unsigned long long)pa,
+               (unsigned long long)contiguous);
+        buffer->complete();
+        buffer->release();
+        return nullptr;
+    }
+    *phys = pa;
+    return va;
+}
+
 IOBufferMemoryDescriptor *allocSecurePage()
 {
     IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(

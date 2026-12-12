@@ -98,6 +98,7 @@ struct fuxi_ipa_data_state {
 };
 
 static struct fuxi_ipa_data_state fuxi_ipa_dp;
+extern void *fuxi_ipa_dma_alloc(size_t bytes, uint64_t *phys);
 
 static inline uint32_t fuxi_dp_rd(vm_offset_t b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
 static inline void fuxi_dp_wr(vm_offset_t b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; }
@@ -193,9 +194,9 @@ static void fuxi_ipa_data_setup(void)
     }
     /* Single contiguous DMA slab: 4 rings (4*1KB = 4KB) + 64 TX bufs (128KB) + 64 RX bufs (128KB) = 260KB */
     const size_t total = 4096u + 2u * FUXI_IPA_RING_COUNT * FUXI_IPA_BUF_BYTES;
-    fuxi_ipa_dp.dma_virt = (uint8_t *)IOMallocContiguous(total, 4096u, &fuxi_ipa_dp.dma_phys);
+    fuxi_ipa_dp.dma_virt = (uint8_t *)fuxi_ipa_dma_alloc(total, &fuxi_ipa_dp.dma_phys);
     if (!fuxi_ipa_dp.dma_virt) {
-        printf("FUXI_MODEM: ipa-data IOMallocContiguous(%zu) failed\n", total);
+        printf("FUXI_MODEM: ipa-data dma alloc(%zu) failed\n", total);
         return;
     }
     memset(fuxi_ipa_dp.dma_virt, 0, total);
