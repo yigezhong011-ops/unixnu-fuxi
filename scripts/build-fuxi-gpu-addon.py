@@ -5,6 +5,7 @@ Reuses UniXNU/scripts/build-boot-runtime.py's exact plugin build, addon packagin
 CDHash verification without requiring a decrypted OS DMG mount.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -1208,7 +1209,16 @@ def main():
             struct.pack_into('<IIQ', cur, 8, cur_count + bt_added, cur_res, len(cur))
             candidate_addon.write_bytes(cur)
             print(f'PASS: appended QcaBluetooth runtime + firmware ({bt_added} files) into NGPUADD2 ({len(cur)} bytes)')
-        hashes = mod.addon_hashes(candidate_addon, work / 'addon')
+        # sapd-home holds Apple's unchanged macOS SAP assets (x86_64 Mach-O that sapd loads into Unicorn, never run
+        # natively); their Apple signature fails the host's strict check, so list them the way upstream lists AppSync's
+        # nested system Mach-Os (Mrioosts build-fuxi-gpu-addon.py system_executables) instead of re-signing them.
+        system_executables = {}
+        if getattr(args, 'sapd_home_dir', None) is not None and args.sapd_home_dir.is_dir():
+            for fp in sorted(args.sapd_home_dir.expanduser().resolve().rglob('*')):
+                if fp.is_file() and fp.read_bytes()[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
+                    rel = fp.relative_to(args.sapd_home_dir.expanduser().resolve()).as_posix()
+                    system_executables['sapd-home/' + rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+        hashes = mod.addon_hashes(candidate_addon, work / 'addon', system_executables=system_executables or None)
         if not hashes:
             raise SystemExit('No verified executable CDHashes extracted from GPU addon')
         if args.bluetooth:
