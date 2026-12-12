@@ -956,6 +956,58 @@ def main():
                 )
                 if old_fc in updated:
                     updated = updated.replace(old_fc, new_fc, 1)
+                # Ported from Mrioosts/UniXNU-fuxi 760e54d: fix permanent MTLCommandQueue FIFO deadlock in
+                # backboardd when a command buffer is enqueued (QuartzCore calls [cb enqueue] on every CB)
+                # and then refused locally (self.encodeFailure != nil). Keeping enqueue state in ObjC (while
+                # still running encodeDrain()) lets WorkState::commit() push only valid committed CBs
+                # atomically and ensures refused/abandoned CBs drop cleanly without wedging waitUntilScheduled().
+                old_cb_props = '@property(atomic) BOOL committed,failedLocally;'
+                new_cb_props = '@property(atomic) BOOL committed,failedLocally,fuxiEnqueued;'
+                if old_cb_props in updated:
+                    updated = updated.replace(old_cb_props, new_cb_props, 1)
+                old_cb_refuse = (
+                    '- (void)refuse:(NSString *)what {\n'
+                    ' if(!self.encodeFailure){self.encodeFailure=what;NBLOG(@"native-metal: command buffer refused: %@",what);}'
+                )
+                new_cb_refuse = (
+                    '- (void)refuse:(NSString *)what {\n'
+                    ' if(!self.encodeFailure){\n'
+                    '  self.encodeFailure=what;\n'
+                    '  NBLOG(@"native-metal: command buffer refused: %@",what);\n'
+                    '  static std::atomic<uint32_t> fuxiRefuseCount{0};\n'
+                    '  const uint32_t n=fuxiRefuseCount.fetch_add(1,std::memory_order_relaxed)+1;\n'
+                    '  if(n<=16 || (n%64)==0)os_log_error(OS_LOG_DEFAULT,"[fuxi-metal-refuse] %s #%u: %{public}s",getprogname(),n,what.UTF8String?:"?");\n'
+                    ' }'
+                )
+                if old_cb_refuse in updated:
+                    updated = updated.replace(old_cb_refuse, new_cb_refuse, 1)
+                old_cb_status = (
+                    '- (MTLCommandBufferStatus)status {\n'
+                    ' if(self.failedLocally)return MTLCommandBufferStatusError;'
+                )
+                new_cb_status = (
+                    '- (MTLCommandBufferStatus)status {\n'
+                    ' if(self.failedLocally)return MTLCommandBufferStatusError;\n'
+                    ' if(!self.committed && self.fuxiEnqueued)return MTLCommandBufferStatusEnqueued;'
+                )
+                if old_cb_status in updated:
+                    updated = updated.replace(old_cb_status, new_cb_status, 1)
+                old_cb_enqueue = (
+                    '- (void)enqueue {\n'
+                    ' if(self.committed){[self refuse:@"enqueue after commit"];return;}\n'
+                    ' encodeDrain();\n'
+                    ' if(!nmb_command_buffer_enqueue(_handle))[self refuse:[@"enqueue: " stringByAppendingString:lastError()]];\n'
+                    '}'
+                )
+                new_cb_enqueue = (
+                    '- (void)enqueue {\n'
+                    ' if(self.committed){[self refuse:@"enqueue after commit"];return;}\n'
+                    ' encodeDrain();\n'
+                    ' self.fuxiEnqueued=YES;\n'
+                    '}'
+                )
+                if old_cb_enqueue in updated:
+                    updated = updated.replace(old_cb_enqueue, new_cb_enqueue, 1)
                 if updated != text:
                     restores.append((frontend, text))
                     frontend.write_text(updated)
