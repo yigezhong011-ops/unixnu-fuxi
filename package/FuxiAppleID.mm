@@ -1418,7 +1418,10 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
                !strcmp(prog, "itunesstored") || !strcmp(prog, "amsaccountsd") ||
                !strcmp(prog, "amsengagementd") || !strcmp(prog, "AppStore")) {
         void *h = dlopen("/usr/lib/libRedwoodStore.dylib", RTLD_NOW);
-        os_log(gLog, "FuxiAppleID: %{public}s dlopen(libRedwoodStore.dylib) -> %p err=%{public}s", prog, h, h ? "ok" : (dlerror() ?: "?"));
+        const char *rw_err = h ? "ok" : (dlerror() ?: "?");
+        os_log(gLog, "FuxiAppleID: %{public}s dlopen(libRedwoodStore.dylib) -> %p err=%{public}s", prog, h, rw_err);
+        /* os_log format strings outside the shared cache are dropped by fuxi-logdump; NSLog's are inside it. */
+        NSLog(@"FuxiAppleID: %s dlopen(libRedwoodStore.dylib) -> %p err=%s", prog, h, rw_err);
         /* Redwood owns bag shim + Mescal (via sapd :8099). Its anisette hooks stay off without
          * anisette_url.txt, so keep our keychain + anisette roles alongside it. */
         gRoles = h ? (kRoleKeychain | kRoleAnisette)

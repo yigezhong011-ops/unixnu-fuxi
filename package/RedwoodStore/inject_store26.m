@@ -3132,6 +3132,8 @@ rw_log(const char *fmt, ...)
 			line[n] = '\0';
 		}
 	}
+	/* fuxi 12-12: sandboxed store daemons cannot open /dev/console; NSLog reaches fuxi-logdump. */
+	NSLog(@"%.*s", n > 0 && line[n - 1] == '\n' ? n - 1 : n, line);
 	fd = rw_open_retry("/dev/console", O_WRONLY | O_APPEND | O_NOCTTY | O_NONBLOCK | O_CLOEXEC, 0);
 	if (fd >= 0) {
 		ssize_t wr;
