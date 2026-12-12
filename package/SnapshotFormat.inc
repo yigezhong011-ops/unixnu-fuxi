@@ -34,6 +34,18 @@ static long format(id self, SEL selector, id snapshot) {
     if (snapshot && class_getInstanceMethod(object_getClass(snapshot), opaque) &&
         ((BOOL (*)(id, SEL))objc_msgSend)(snapshot, opaque))
         return 3;   // JPEG
+    // fuxi 12-12 (experiment, not upstream): mix6pc/mix7 put SpringBoard's open-app stalls in ImageIO's
+    // PNGReadPlugin::copyImageBlockSetStandard / DecodeFrameStandard (24A446 local symbols), so a snapshot iOS does not
+    // call opaque is decoded as a full-screen PNG on the main thread. JPEG for those too, unless fuxi-snap-png=1.
+    {
+        static int keepPng = -1;
+        if (keepPng < 0) {
+            char args[1024] = {};
+            size_t size = sizeof(args) - 1;
+            keepPng = (!sysctlbyname("kern.bootargs", args, &size, nullptr, 0) && strstr(args, "fuxi-snap-png=1")) ? 1 : 0;
+        }
+        if (!keepPng) return 3;
+    }
     return 0;       // PNG
 }
 
