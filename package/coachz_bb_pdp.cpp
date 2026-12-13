@@ -113,25 +113,33 @@ static void bb_pdp_start(ifnet_t ifp)
   mbuf_t m = nullptr;
   while (!ifnet_dequeue(ifp, &m) && m) { (void)bb_pdp_output(ifp, m); m = nullptr; }
 }
+// Claude 12-13: cc5 had 366 IPA RX frames handed here but pdp rx 0 and drop 0; count every early return.
+static uint32_t bb_rx_calls, bb_rx_badmux, bb_rx_lastmux, bb_rx_notup, bb_rx_alloc, bb_rx_inerr, bb_rx_lasterr, bb_rx_logged;
 static void bb_pdp_receive(uint32_t mux, const uint8_t *ip, uint32_t n, uint32_t version)
 {
-  if (!bb_pdp_lock || !cbp_mux_ok(mux) || !n || (version != 4 && version != 6)) return;
+  bb_rx_calls++; bb_rx_lastmux = mux;
+  if (bb_rx_logged < 6u && ip && n >= 20u) {
+    bb_rx_logged++;
+    printf("COACHZ pdp rx: mux %u len %u v%u hdr %02x %02x %02x %02x proto %u src %u.%u.%u.%u dst %u.%u.%u.%u\n", mux, n, version,
+      ip[0], ip[1], ip[2], ip[3], ip[9], ip[12], ip[13], ip[14], ip[15], ip[16], ip[17], ip[18], ip[19]);
+  }
+  if (!bb_pdp_lock || !cbp_mux_ok(mux) || !n || (version != 4 && version != 6)) { bb_rx_badmux++; return; }
   auto *p = &bb_pdp_ifaces[mux - 1u];
   IOLockLock(bb_pdp_lock);
   const bool usable = p->ifp && (p->families & cbp_family_bit(version)) && !p->blocked;
   if (!usable) p->dropped++;
   IOLockUnlock(bb_pdp_lock);
-  if (!usable || !(ifnet_flags(p->ifp) & IFF_UP)) return;
+  if (!usable || !(ifnet_flags(p->ifp) & IFF_UP)) { bb_rx_notup++; return; }
   mbuf_t m = nullptr;
-  if (mbuf_allocpacket(MBUF_DONTWAIT, n, nullptr, &m) || !m) return;
-  if (mbuf_copyback(m, 0, n, ip, MBUF_DONTWAIT)) { mbuf_freem(m); return; }
+  if (mbuf_allocpacket(MBUF_DONTWAIT, n, nullptr, &m) || !m) { bb_rx_alloc++; return; }
+  if (mbuf_copyback(m, 0, n, ip, MBUF_DONTWAIT)) { bb_rx_alloc++; mbuf_freem(m); return; }
   mbuf_pkthdr_setrcvif(m, p->ifp);
   mbuf_pkthdr_setheader(m, mbuf_data(m));  // xigua: the flowswitch reads the header pointer
   bpf_tap_in(p->ifp, DLT_RAW, m, nullptr, 0);
   ifnet_stat_increment_param inc = {};
   inc.packets_in = 1; inc.bytes_in = n;
   const errno_t error = ifnet_input(p->ifp, m, &inc);
-  if (error) mbuf_freem(m);
+  if (error) { bb_rx_inerr++; bb_rx_lasterr = (uint32_t)error; mbuf_freem(m); }
   else p->rx++;
 }
 static void bb_pdp_init()
@@ -241,6 +249,8 @@ static void bb_pdp_report(unsigned second)
     const auto &p = bb_pdp_ifaces[i];
     printf("COACHZ pdp: %u s unit %u families %u blocked %u queued %u tx %llu rx %llu drop %llu busy %llu\n",
       second, i, p.families, p.blocked, p.queued, p.tx, p.rx, p.dropped, p.busy);
+    if (i == 0) printf("COACHZ pdp rxpath: %u s calls %u badmux %u lastmux %u notup %u alloc %u inerr %u lasterr %u\n",
+      second, bb_rx_calls, bb_rx_badmux, bb_rx_lastmux, bb_rx_notup, bb_rx_alloc, bb_rx_inerr, bb_rx_lasterr);
     if (p.ifp && (p.requested || p.rx)) printf("COACHZ pdp stack: %u s unit %u requested %llu flags 0x%x mtu %u\n",
       second, i, p.requested, ifnet_flags(p.ifp), ifnet_mtu(p.ifp));
   }
