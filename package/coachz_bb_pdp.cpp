@@ -123,6 +123,14 @@ static void bb_pdp_receive(uint32_t mux, const uint8_t *ip, uint32_t n, uint32_t
     printf("COACHZ pdp rx: mux %u len %u v%u hdr %02x %02x %02x %02x proto %u src %u.%u.%u.%u dst %u.%u.%u.%u\n", mux, n, version,
       ip[0], ip[1], ip[2], ip[3], ip[9], ip[12], ip[13], ip[14], ip[15], ip[16], ip[17], ip[18], ip[19]);
   }
+  // Claude 12-13: all1 showed every downlink QMAP frame with mux 0 (503 of 503, valid IPv4) while the uplink uses mux 1.
+  // The modem does not tag the downlink here, so mux 0 goes to the first unit that has this IP family active.
+  if (mux == 0u && bb_pdp_lock) {
+    IOLockLock(bb_pdp_lock);
+    for (uint32_t i = 0; i < CBP_INTERFACES; i++)
+      if (bb_pdp_ifaces[i].ifp && (bb_pdp_ifaces[i].families & cbp_family_bit(version)) && !bb_pdp_ifaces[i].blocked) { mux = i + 1u; break; }
+    IOLockUnlock(bb_pdp_lock);
+  }
   if (!bb_pdp_lock || !cbp_mux_ok(mux) || !n || (version != 4 && version != 6)) { bb_rx_badmux++; return; }
   auto *p = &bb_pdp_ifaces[mux - 1u];
   IOLockLock(bb_pdp_lock);
