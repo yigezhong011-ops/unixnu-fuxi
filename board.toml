@@ -161,7 +161,8 @@ kernel_args = [
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "sched_preemption_disable_debug_mode=0",
-  "interrupt-masked-debug-mode=0",
+  # interrupt-masked-debug-mode=0 dropped: defaulted to SCHED_HYGIENE_MODE_OFF by fuxi-interrupt-masked-off.patch
+  "thid_should_crash=0",
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
