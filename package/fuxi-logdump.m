@@ -178,7 +178,9 @@ static bool urgent(const char *text)
                                         "Fuxi", "Faking", "Fake Boot", "boot state", "bootstage", "Listening for PCI", "boot.mod",
                                         // 12-15: IMS / VoLTE bring-up (Gemini 12:46 keyword groups), kept whatever the rate
                                         "VoLTE", "VoLte", "VoPS", "Ims Voice", "IMS Pref", "ImsFeature", "ims_feature", "IPTelephony",
-                                        "3GFaceTime", "SipStack", "SipRegistration", "ImsPrefs", "BambiCall"};
+                                        "3GFaceTime", "SipStack", "SipRegistration", "ImsPrefs", "BambiCall",
+                                        // 12-15: second PDN state (Gemini 13:38)
+                                        "fImsPdpState", "fImsPdnNumberOfTries", "setup config", "ipcInterfaceConfig", "XcapTimer", "XCAP Result"};
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i) if (strstr(text, words[i])) return true;
     return false;
 }
