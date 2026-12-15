@@ -1141,6 +1141,16 @@ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
                                  message == 0x5562 || message == 0x5569 ||
                                  (r.len == 7 && !cbd_rd16(sdu + 5) &&
                                   (message == 0x0073 || message == 0x0110));
+    // 12-15 (Gemini 16:18): NAS 0x73 (IMS preference) never reaches the modem, it is answered here; with fims=1 answer it
+    // with success and IpPrefInfo TLV 0x10 = LTE (0x08) + Voice|SMS mask, so CommCenter's IMS Pref gets a bb_mask.
+    if (bb_ims_fix_on && message == 0x0073 && r.len == 7 && !cbd_rd16(sdu + 5)) {
+      static const uint8_t ip_pref[] = {0x10, 9, 0, 0x08, 0x03, 0, 0, 0, 0, 0, 0, 0};
+      const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, ip_pref, sizeof ip_pref, bb_out, sizeof bb_out);
+      if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, n);
+      static unsigned said;
+      if (said++ < 4) printf("COACHZ ims-fix: NAS 0x73 answered locally as LTE Voice+SMS\n");
+      return;
+    }
     if (message == 0x99 || vendor_hint || apple_extension) {
       const bool already_supported = vendor_hint && r.len == 11 && sdu[7] == 0xa8;
       const uint32_t n=cbq_private_answer(sdu,r.service,r.cid,already_supported?0:CBQ_ERR_NOT_SUPPORTED,nullptr,0,bb_out,sizeof bb_out);
