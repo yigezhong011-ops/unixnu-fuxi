@@ -1080,6 +1080,11 @@ static int bb_nas_owner_rx(uint32_t dst_port, uint32_t node, const uint8_t *sdu,
   for (unsigned i = 0; i < 2; i++) if (bb_nas_owner[i] >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_nas_owner[i]) sub = i;
   if (sub > 1u) return 0;
   if (size < 7u || size > 4096u) return 1;
+  {   // 12-15 bb29: ims-fix on the NAS relay. NAS answers and indications reach CommCenter from here, not from the generic
+      // to-host exit, so bb_nas_ims_fix (TLV 0x29/0x2a mirror, NAS 0x73 answer) is applied to what the modem sent before the fan-out.
+    const uint32_t fixed = bb_nas_ims_fix(3u, sdu, size, bb_fix, sizeof bb_fix);
+    if (fixed) { sdu = bb_fix; size = fixed; }
+  }
   if (sdu[0] == 2u) {
     const uint16_t txn = (uint16_t)cbd_rd16(sdu + 1);
     for (uint32_t i = 0; i < BB_NAS_RELAYS; i++) {
