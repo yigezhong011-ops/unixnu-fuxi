@@ -182,7 +182,7 @@ static bool urgent(const char *text)
                                         // 12-15: second PDN state (Gemini 13:38)
                                         "fImsPdpState", "fImsPdnNumberOfTries", "setup config", "ipcInterfaceConfig", "XcapTimer", "XCAP Result",
                                         // 12-15: VoLteControl / entitlement chain (Gemini 14:51)
-                                        "Entitlement", "entitlement", "VoLTE feature", "VoLTEFeature", "IMS voice support", "LTE limited service",
+                                        "Entitlement", "pdp_ip1", "IPv6Service", "DadRequired", "RTADV", "IPv6 is a must", "LinkLocal", "link-local", "autoconf", "ActivateFailed", "entitlement", "VoLTE feature", "VoLTEFeature", "IMS voice support", "LTE limited service",
                                         "LTE emergency", "VoLteControl", "VoLTE Network support", "fNetworkSupport"};
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i) if (strstr(text, words[i])) return true;
     return false;
