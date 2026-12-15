@@ -463,11 +463,16 @@ static bool gSimStore;   // claude 12-13: fuxi-tsim >= 2000: unlock, open App St
 extern "C" {
 struct fuxi_tsim_proc { uint64_t main_cpu, proc_cpu, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int pid; };
 void fuxi_tsim_probe(struct fuxi_tsim_proc out[2]);
+struct fuxi_tsim_busy { char name[18]; int pid; uint64_t delta, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int base; };
+void fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base);
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 }
 static constexpr unsigned kStallSamples = 58, kStallStepMs = 24;   // 0..1392 ms after the tap: the whole opening (was 600 ms; most pauses > 100 ms start later)
 struct StallSample { uint16_t t; uint16_t sbMain, sbProc, bbMain, bbProc; uint8_t sbSt, bbSt, sbRun, bbRun; int16_t sbTrap; uint16_t gpu, flips; uint64_t sbPc, sbLr; };
 static StallSample gStall[kStallSamples];
+struct BusySample { char name[18]; int pid; uint16_t ms10; uint8_t st, run; int16_t trap; uint32_t slide; uint64_t pc; };
+static BusySample gBusy[kStallSamples];   // same index as gStall; filled only while no flip arrives
+static bool gBusyBase;
 static unsigned gStallN;
 static uint32_t gStallSlide;
 static uint64_t gStallPrevSb[2], gStallPrevBb[2];
@@ -494,7 +499,23 @@ static void stallSample(unsigned t, uint32_t flips) {
     if (p[0].slide) gStallSlide = p[0].slide;
     s.gpu = (uint16_t)(gpu - gStallPrevGpu); s.flips = (uint16_t)(flips - gStallPrevFlips);
     gStallPrevGpu = gpu; gStallPrevFlips = flips;
-    if (gStallN < kStallSamples) gStall[gStallN++] = s;
+    if (gStallN >= kStallSamples) return;
+    BusySample &b = gBusy[gStallN];
+    b = {};
+    if (s.flips) gBusyBase = false;
+    else {   // still screen: the first such sample only stores the times, the next ones name the busiest process since then
+        fuxi_tsim_busy q;
+        fuxi_tsim_busiest(&q, gBusyBase ? 0 : 1);
+        gBusyBase = true;
+        if (q.pid) {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(q.delta, &ns);
+            strlcpy(b.name, q.name, sizeof b.name);
+            b.pid = q.pid; b.ms10 = (uint16_t)(ns / 100000ull > 65535 ? 65535 : ns / 100000ull);
+            b.st = (uint8_t)q.main_state; b.run = (uint8_t)q.running; b.trap = (int16_t)q.main_trap; b.slide = q.slide; b.pc = q.main_pc;
+        }
+    }
+    gStall[gStallN++] = s;
 }
 // One line per long pause: the samples inside it. Each sample: t ms | SpringBoard main ms (R runnable / W waiting, syscall) /
 // all threads ms (runnable threads) | backboardd main / all | GPU submits | display flips, CPU in ms since the previous sample.
@@ -510,6 +531,15 @@ static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
         at += snprintf(line + at, sizeof line - (size_t)at, " %u|sb %u.%u%c%d/%u.%u(%u)|bb %u.%u%c/%u.%u(%u)|g%u|f%u", s.t,
                        s.sbMain / 10, s.sbMain % 10, (s.sbSt & 4) ? 'R' : 'W', s.sbTrap, s.sbProc / 10, s.sbProc % 10, s.sbRun,
                        s.bbMain / 10, s.bbMain % 10, (s.bbSt & 4) ? 'R' : 'W', s.bbProc / 10, s.bbProc % 10, s.bbRun, s.gpu, s.flips);
+    }
+    printf("%s\n", line);
+    at = snprintf(line, sizeof line, "[fuxi-tsim-busy] app %u pause %u ms at %u ms:", k, gap, gapAt);
+    for (unsigned i = 0; i < gStallN && at < (int)sizeof line - 90; ++i) {
+        const StallSample &s = gStall[i];
+        const BusySample &b = gBusy[i];
+        if (!b.pid || s.t < gapAt || s.t > gapAt + gap + kStallStepMs) continue;
+        at += snprintf(line + at, sizeof line - (size_t)at, " %u|%s[%d] %u.%u ms (%u) %c%d %llx", s.t, b.name, b.pid, b.ms10 / 10, b.ms10 % 10,
+                       b.run, (b.st & 4) ? 'R' : 'W', b.trap, (unsigned long long)(b.pc - b.slide));
     }
     printf("%s\n", line);
     char pcLine[1200];
