@@ -2174,6 +2174,7 @@ extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" char native_cpufreq_row[120] __attribute__((weak));
 extern "C" void sheng_cpufreq_poll(void) __attribute__((weak));
 extern "C" volatile uint32_t native_legacy_direct[] __attribute__((weak));
+extern "C" volatile uint32_t native_legacy_frame_info[8] __attribute__((weak));
 extern "C" volatile uint32_t native_legacy_swapstat[] __attribute__((weak));
 extern "C" volatile uint64_t (*native_legacy_ring)[2] __attribute__((weak));
 extern "C" volatile uint32_t native_legacy_ring_cap __attribute__((weak));
@@ -2248,6 +2249,11 @@ void fuxiStatThread(void *, wait_result_t) {
                        o[24] - po[24], o[25] - po[25], o[17] - po[17], o[38] - po[38]);
                 for (int k = 0; k < 40; ++k) po[k] = o[k];
             }
+        }
+        if (&native_legacy_frame_info[0]) {   // fuxi 12-16: frame info notifications (lfi=0: off)
+            const volatile uint32_t *fi = native_legacy_frame_info;
+            printf("[fuxi-frame-info] clients %u mask %x swaps %u sent %u err %x period %u ns over %u us restarts %u\n", fi[0], fi[1], fi[2], fi[3],
+                   fi[4], fi[5], fi[6], fi[7]);
         }
         if (&fuxi_vblank_irq_count) printf("[fuxi-vblank] irqs %llu\n", (unsigned long long)fuxi_vblank_irq_count());   // 12-14: fvb=1 hardware VBlank
         if (sheng_cpufreq_poll) sheng_cpufreq_poll();   // refresh native_cpufreq_row (nothing else calls it on fuxi)

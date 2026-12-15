@@ -86,6 +86,10 @@ PROTOTYPES = {
     'validateSwap': 'bool validateSwap(const OriginalLegacySwapRequest *)',
     'getRefreshAttributes': 'bool getRefreshAttributes(uint64_t *,bool)',
     'collectCompletionReports': 'IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)=0',
+    'setNotifyTagMaskGated': 'IOReturn setNotifyTagMaskGated(uint32_t,void *,uint32_t)=0',
+    'setFrameInfoNotificationState': 'IOReturn setFrameInfoNotificationState(void *,bool)=0',
+    'doSwapInfoNotify': 'IOReturn doSwapInfoNotify(void *,const void *)=0',
+    'finfoSupportIOSharedQueue': 'bool finfoSupportIOSharedQueue()',
     'applyStateRequest': 'int applyStateRequest(OriginalLegacyStateRequest *,bool)',
     'cancelSwapsAfterTimeout': 'bool cancelSwapsAfterTimeout()',
     'create_default_fb_surface': 'void create_default_fb_surface()',
@@ -115,6 +119,8 @@ static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
+#define NATIVE_LEGACY_FRAME_INFO 1
+extern "C" void native_legacy_swap_info_dispatch(void *display,void *blob);
 static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
 {''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)

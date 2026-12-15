@@ -1,0 +1,154 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 14aa697..9643512 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -450,6 +450,53 @@ extern "C" OSObject *native_legacy_ioav_color(uint32_t standardType,uint32_t dep
+ static constexpr unsigned kIOAVElementID=16,kIOAVElementScore=24;
+ static constexpr uint64_t kDisplayColorID=100,kDisplayTimingID=1000;
+ #endif
++#if defined(NATIVE_LEGACY_FRAME_INFO)
++IOReturn nativeSendAsyncResult(io_user_reference_t *reference,IOReturn result,io_user_reference_t *args,UInt32 count,IOOptionBits options)
++    __asm("__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj");
++// iOS: the render server paces its display timer by the presentation times of the swaps (frame info notifications, type 3). Without
++// them the timer ran free at the nominal interval and drifted through the panel's refresh (r394: 8333 us against the panel's 8290 us).
++// [0] clients on, [1] word mask, [2] swaps reported, [3] notifications sent, [4] last send error, [5] period (ns), [6] latch seen
++// later than the clock: last us, [7] clock restarts.
++extern "C" {volatile uint32_t native_legacy_frame_info[8]; volatile uint32_t native_legacy_present_lead_us;}
++// The panel's latch is seen by polling, so always late by up to a few hundred us; the render server drops a time that is more than
++// 1/16 interval off. The clock follows the earliest sightings and learns the panel's real period.
++struct NativeLatchClock {
++    uint64_t est,ref;uint32_t count;uint64_t period;
++    uint64_t observe(uint64_t seen,uint64_t nominal) {
++        if(!nominal)return seen;
++        if(!period)period=nominal;
++        if(!est || seen+nominal/2<est || seen-est>nominal*240)return restart(seen);
++        const uint64_t n=(seen-est+period/2)/period;
++        if(!n)return est;
++        const uint64_t expected=est+n*period;count+=uint32_t(n);
++        if(seen<=expected)est=seen;
++        else {
++            const uint64_t over=seen-expected;
++            uint64_t ns=0;absolutetime_to_nanoseconds(over,&ns);native_legacy_frame_info[6]=uint32_t(ns/1000);
++            if(over>nominal/4)return restart(seen);
++            est=expected+over/64;
++        }
++        if(count>=480) {
++            const uint64_t measured=(est-ref)/count;
++            if(measured>nominal-nominal/32 && measured<nominal+nominal/32)period=measured;
++            uint64_t ns=0;absolutetime_to_nanoseconds(period,&ns);native_legacy_frame_info[5]=uint32_t(ns);
++            ref=est;count=0;
++        }
++        return est;
++    }
++    uint64_t restart(uint64_t seen) {est=ref=seen;count=0;native_legacy_frame_info[7]=native_legacy_frame_info[7]+1;return est;}
++};
++// fuxi 12-16: ported from Kerfand/UniXNU-fuxi 041cb5756 (r394). lfi=0 turns the notifications off, for a comparison with one image.
++static bool nativeFrameInfoEnabled() {
++    static int cached=-1;
++    if(cached<0) {
++        static const char kArg[] __attribute__((section("__DATA_CONST,__const")))="lfi";
++        unsigned v=1;PE_parse_boot_argn(kArg,&v,sizeof v);
++        cached=v?1:0;
++    }
++    return cached!=0;
++}
++#endif
+ class NativeLegacyDisplay;
+ static NativeLegacyDisplay *gDirectDisplay=nullptr;
+ static IOLock *gSnapshotLock=nullptr;
+@@ -1325,7 +1372,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         shownSlot=pendingSlot;pendingSlot=-1;
+         stat(10);note(5,shownSlot,latchRequest);
+         const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
++#if defined(NATIVE_LEGACY_FRAME_INFO)
++        const uint64_t confirmedTime=pending?0:(nativeFrameInfoEnabled()?latchClock.observe(latchNow,vsyncInterval):latchNow);
++#else
+         const uint64_t confirmedTime=pending?0:latchNow;
++#endif
+         if(snapshotPin.active()) {
+             const uint64_t seq=seqOf(request);
+             const void *wouldReturn=seq?scanReturn.peekRetired(seq):nullptr;
+@@ -2091,6 +2142,69 @@ public:
+         return kIOReturnSuccess;
+     }
+     IOReturn notifyCrcReady(uint32_t) override {return kIOReturnSuccess;}
++#elif defined(NATIVE_LEGACY_FRAME_INFO)
++    // The family calls this as the current swap completes, under its command gate. Words as the keys of supportedFrameInfo: the
++    // presentation time (continuous time), its distance from the previous one, and the requested time, which this display does not
++    // know and reports as the time it was shown.
++    struct SwapInfo {uint32_t swapID,pad;uint64_t words[5];};
++    struct FrameInfoClient {void *request;uint32_t mask;uint64_t last;};
++    FrameInfoClient frameInfo[4];   // no initializers: IOKit objects are allocated zeroed
++    NativeLatchClock latchClock;
++    FrameInfoClient *frameInfoClient(void *request,bool add) {
++        FrameInfoClient *empty=nullptr;
++        for(auto &c:frameInfo) {
++            if(c.request==request)return &c;
++            if(!c.request && !empty)empty=&c;
++        }
++        if(!add || !empty)return nullptr;
++        *empty={request,0,0};return empty;
++    }
++    IOReturn collectCompletionReports(uint32_t swapID,void *,uint32_t *count,uint32_t) override {
++        if(count)*count=0;
++        if(!pendingSwapTime || !native_legacy_frame_info[0])return kIOReturnUnsupported;
++        const uint64_t nowAbs=mach_absolute_time(),nowCont=mach_continuous_time();
++        uint64_t lead=0;nanoseconds_to_absolutetime(native_legacy_present_lead_us*1000ull,&lead);
++        const uint64_t shown=pendingSwapTime-lead;
++        if(shown>nowAbs)return kIOReturnUnsupported;
++        SwapInfo info={};info.swapID=swapID;info.words[0]=info.words[2]=nowCont-(nowAbs-shown);
++        native_legacy_frame_info[2]=native_legacy_frame_info[2]+1;
++        native_legacy_swap_info_dispatch(this,&info);
++        return kIOReturnUnsupported;
++    }
++    IOReturn doSwapInfoNotify(void *request,const void *blob) override {
++        auto info=static_cast<const SwapInfo *>(blob);
++        FrameInfoClient *c=frameInfoClient(request,false);
++        if(!c || !c->mask)return kIOReturnSuccess;
++        io_user_reference_t args[12]={c->mask,info->swapID};unsigned count=2;
++        for(unsigned word=0;word<3;++word) {
++            if(!(c->mask>>word&1))continue;
++            const uint64_t value=word==1?((c->last && info->words[0]>c->last)?info->words[0]-c->last:0):info->words[word];
++            if(c->mask>>31){args[count++]=uint32_t(value);args[count++]=value>>32;}
++            else args[count++]=value;
++        }
++        c->last=info->words[0];
++        const IOReturn status=nativeSendAsyncResult(reinterpret_cast<io_user_reference_t *>(static_cast<unsigned char *>(request)+24),
++            kIOReturnSuccess,args,count,kIOUserNotifyOptionCanDrop);
++        if(status)native_legacy_frame_info[4]=uint32_t(status);
++        else native_legacy_frame_info[3]=native_legacy_frame_info[3]+1;
++        return status;
++    }
++    IOReturn setNotifyTagMaskGated(uint32_t type,void *request,uint32_t mask) override {
++        if(type!=3 || !request)return kIOReturnBadArgument;
++        FrameInfoClient *c=frameInfoClient(request,true);
++        if(!c)return kIOReturnNoResources;
++        c->mask=mask;native_legacy_frame_info[1]=mask;return kIOReturnSuccess;
++    }
++    // The request holds the client's async reference only when the shared queue is not offered.
++    bool finfoSupportIOSharedQueue() override {return false;}
++    IOReturn setFrameInfoNotificationState(void *request,bool enable) override {
++        if(FrameInfoClient *c=frameInfoClient(request,enable)) {
++            if(enable)c->last=0;
++            else *c={};
++        }
++        uint32_t clients=0;for(auto &c:frameInfo)clients+=c.request!=nullptr;
++        native_legacy_frame_info[0]=clients;return kIOReturnSuccess;
++    }
+ #else
+     IOReturn collectCompletionReports(uint32_t,void *,uint32_t *count,uint32_t) override {
+         // The original completion helper passes null optional outputs and
+@@ -2211,6 +2325,13 @@ public:
+         if(index>=3)return kIOReturnBadArgument;
+         memcpy(key,kKeys[index],sizeof(kKeys[index]));
+         return kIOReturnSuccess;
++#elif defined(NATIVE_LEGACY_FRAME_INFO)
++        if(!nativeFrameInfoEnabled())return kIOReturnUnsupported;
++        static const char *const keys[3]={"Presentation_time","Presentation_delta","Requested_presentation"};
++        *count=3;
++        if(index>=3)return kIOReturnBadArgument;
++        strlcpy(key,keys[index],64);
++        return kIOReturnSuccess;
+ #else
+         (void)index;
+         return kIOReturnUnsupported;
