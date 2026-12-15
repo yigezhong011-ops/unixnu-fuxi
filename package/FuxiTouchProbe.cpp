@@ -465,7 +465,7 @@ struct fuxi_tsim_proc { uint64_t main_cpu, proc_cpu, main_pc, main_lr; uint32_t 
 void fuxi_tsim_probe(struct fuxi_tsim_proc out[2]);
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 }
-static constexpr unsigned kStallSamples = 25, kStallStepMs = 24;   // 0..600 ms after the tap
+static constexpr unsigned kStallSamples = 58, kStallStepMs = 24;   // 0..1392 ms after the tap: the whole opening (was 600 ms; most pauses > 100 ms start later)
 struct StallSample { uint16_t t; uint16_t sbMain, sbProc, bbMain, bbProc; uint8_t sbSt, bbSt, sbRun, bbRun; int16_t sbTrap; uint16_t gpu, flips; uint64_t sbPc, sbLr; };
 static StallSample gStall[kStallSamples];
 static unsigned gStallN;
@@ -500,7 +500,7 @@ static void stallSample(unsigned t, uint32_t flips) {
 // all threads ms (runnable threads) | backboardd main / all | GPU submits | display flips, CPU in ms since the previous sample.
 static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
     static unsigned reports;
-    if (gap < 100 || reports >= 20) return;
+    if (gap < 100 || reports >= 60) return;
     ++reports;
     char line[1200];
     int at = snprintf(line, sizeof line, "[fuxi-tsim-stall] app %u pause %u ms at %u ms:", k, gap, gapAt);
