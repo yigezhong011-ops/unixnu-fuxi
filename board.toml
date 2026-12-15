@@ -154,6 +154,12 @@ text_fixups = [
   # block the Internet context. Without an Apple postponement ticket that is always the case, so the cbz becomes b +0x10 (never block).
   "CommCenter,93504,80000034,04000014",
   "CommCenter,96390,80000034,04000014",
+  # 12-15 (Claude, Gemini 15:43 disassembly): VoLteControl never gets the carrier entitlement callback on this port (PSControlSIM
+  # 0x100392140 is never reached), so fVoLTEEntitlementSupport stays kUnknown and updateVoLTENetworkSupport (0x1004a0b1c) returns
+  # kUnknown forever: no IMS PDN, no VoLTE. Treat kUnknown like kNotSupported (carrier needs no VoLTE entitlement): mov w20,#0 -> #2
+  # at 0x1004a0be8; and in updateVoLTESwitch (0x1004a110c) take the same kTrue path (b.ne -> b 0x1004a124c).
+  "CommCenter,4a0be8,14008052,54008052",
+  "CommCenter,4a115c,61020054,3c000014",
 ]
 kernel_args = [
   "debug=0x14e",
