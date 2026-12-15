@@ -18,7 +18,12 @@ extern "C" {
 #include <netinet/ip_var.h>
 #include <netinet/udp.h>
 #include <netinet/udp_var.h>
+#include <netinet/ip6.h>
+#include <netinet6/ip6_var.h>
+#include <netinet/icmp6.h>
 extern struct ipstat ipstat;
+extern struct ip6stat ip6stat;
+extern struct icmp6stat icmp6stat;
 extern struct udpstat udpstat;
 }
 
@@ -136,6 +141,13 @@ static void bb_pdp_receive(uint32_t mux, const uint8_t *ip, uint32_t n, uint32_t
     bb_rx_logged++;
     printf("COACHZ pdp rx: mux %u len %u v%u hdr %02x %02x %02x %02x proto %u src %u.%u.%u.%u dst %u.%u.%u.%u\n", mux, n, version,
       ip[0], ip[1], ip[2], ip[3], ip[9], ip[12], ip[13], ip[14], ip[15], ip[16], ip[17], ip[18], ip[19]);
+  }
+  {   // 12-15 bb31 (Gemini 17:27): IPv6 next header, hop limit, ICMPv6 type, for the IMS PDN SLAAC timeout
+    static unsigned v6logged;
+    if (version == 6u && ip && n >= 48u && v6logged < 24u) {
+      v6logged++;
+      printf("COACHZ pdp rx6: mux %u len %u nh %u hlim %u icmp6 type %u code %u dst %02x%02x\n", mux, n, ip[6], ip[7], ip[40], ip[41], ip[24], ip[25]);
+    }
   }
   // Claude 12-13: all1 showed every downlink QMAP frame with mux 0 (503 of 503, valid IPv4) while the uplink uses mux 1.
   // The modem does not tag the downlink here, so mux 0 goes to the first unit that has this IP family active.
@@ -293,5 +305,10 @@ static void bb_pdp_report(unsigned second)
   printf("COACHZ pdp IP: %u s in %u delivered %u checksum %u short %u badlen %u noroute %u UDP in %u out %u checksum %u noport %u full %u\n",
     second, ipstat.ips_total, ipstat.ips_delivered, ipstat.ips_badsum, ipstat.ips_tooshort, ipstat.ips_badlen, ipstat.ips_noroute,
     udpstat.udps_ipackets, udpstat.udps_opackets, udpstat.udps_badsum, udpstat.udps_noport, udpstat.udps_fullsock);
+  printf("COACHZ pdp IP6: %u s in %llu delivered %llu short %llu toosmall %llu badscope %llu ICMP6 checksum %llu tooshort %llu RA %llu NS %llu NA %llu RS-out %llu\n",
+    second, (unsigned long long)ip6stat.ip6s_total, (unsigned long long)ip6stat.ip6s_delivered, (unsigned long long)ip6stat.ip6s_tooshort,
+    (unsigned long long)ip6stat.ip6s_toosmall, (unsigned long long)ip6stat.ip6s_badscope, (unsigned long long)icmp6stat.icp6s_checksum,
+    (unsigned long long)icmp6stat.icp6s_tooshort, (unsigned long long)icmp6stat.icp6s_inhist[134], (unsigned long long)icmp6stat.icp6s_inhist[135],
+    (unsigned long long)icmp6stat.icp6s_inhist[136], (unsigned long long)icmp6stat.icp6s_outhist[133]);
 }
 }
