@@ -873,6 +873,62 @@ static bool bb_nas_handle_register(const cbq_result &r, const uint8_t *&sdu, uns
     return false;
 }
 
+
+/* 12-15 (Claude, from Gemini's 24A446 disassembly of libCommCenterMCommandDrivers): iOS reads "IMS voice support on LTE"
+ * from Apple's AgentVoiceSupportStatus TLV (0x29 in NAS GET_SYS_INFO 0x4d answers, 0x2a in SYS_INFO 0x4e indications),
+ * not from Qualcomm's LTE voice support TLV 0x21, and asks NAS 0x73 (IMS preference) for the bearer mask, which the
+ * modem answers NOT_SUPPORTED: VoLteControl then never leaves kUnknown and the IMS PDN is never brought up.
+ * Boot-arg fims=1: mirror TLV 0x21 into 0x29/0x2a, and answer 0x73 (asked only at start, so not gated on VoPS) with LTE + Voice/SMS. */
+static uint32_t bb_ims_fix_on;
+static int bb_lte_vops = -1;
+static uint32_t bb_nas_ims_fix(uint32_t service, const uint8_t *sdu, uint32_t size, uint8_t *out, uint32_t cap)
+{
+  if (!bb_ims_fix_on || service != 3u || size < 7u || cbd_rd16(sdu + 5) != size - 7u) return 0;
+  const uint32_t msg = cbd_rd16(sdu + 3);
+  if ((msg == 0x4du && sdu[0] == 0x02u) || (msg == 0x4eu && sdu[0] == 0x04u)) {
+    const uint32_t want = msg == 0x4du ? 0x29u : 0x2au;
+    int vops = -1;
+    bool has = false;
+    for (uint32_t at = 7; at + 3u <= size;) {
+      const uint32_t t = sdu[at], l = cbd_rd16(sdu + at + 1);
+      if (at + 3u + l > size) return 0;
+      if (t == 0x21u && l >= 1u) vops = sdu[at + 3] ? 1 : 0;
+      if (t == want) has = true;
+      at += 3u + l;
+    }
+    if (vops < 0) return 0;
+    if (vops != bb_lte_vops) printf("COACHZ ims-fix: LTE VoPS %d (NAS 0x%x)\n", vops, msg);
+    bb_lte_vops = vops;
+    if (has || size + 4u > cap) return 0;
+    memcpy(out, sdu, size);
+    out[size] = (uint8_t)want;
+    out[size + 1] = 1u;
+    out[size + 2] = 0u;
+    out[size + 3] = (uint8_t)vops;
+    cbq_wr16(out + 5, size + 4u - 7u);
+    return size + 4u;
+  }
+  if (msg == 0x73u && sdu[0] == 0x02u) {   /* not gated on VoPS: CommCenter asks 0x73 only at start, before the first 0x4e (Gemini 15:08) */
+    for (uint32_t at = 7; at + 3u <= size;) {
+      const uint32_t t = sdu[at], l = cbd_rd16(sdu + at + 1);
+      if (at + 3u + l > size) return 0;
+      if (t == 0x02u && l == 4u) {
+        if (!cbd_rd16(sdu + at + 3)) return 0;   /* the modem answered: keep its answer */
+        static const uint8_t tlvs[] = {0x02, 4, 0, 0, 0, 0, 0, 0x10, 9, 0, 0x08, 0x03, 0, 0, 0, 0, 0, 0, 0};
+        if (7u + sizeof tlvs > cap) return 0;
+        memcpy(out, sdu, 7);
+        memcpy(out + 7, tlvs, sizeof tlvs);
+        cbq_wr16(out + 5, sizeof tlvs);
+        static unsigned said;
+        if (said++ < 4) printf("COACHZ ims-fix: NAS 0x73 error %u answered as LTE Voice+SMS\n", cbd_rd16(sdu + at + 5));
+        return 7u + sizeof tlvs;
+      }
+      at += 3u + l;
+    }
+  }
+  return 0;
+}
+
 /* ---- NAS relay (12-11) -----------------------------------------------------------------------------
  *
  * cc8..cc10: iOS 27 CommCenter opens 30+ NAS clients; the modem's NAS answered the first ~10 requests of the first
@@ -2505,6 +2561,8 @@ extern "C" void coachz_baseband_configure(int (*send)(uint32_t, uint32_t, uint32
     if (PE_parse_boot_argn("coachz-esim", &esim, sizeof esim) && esim) bb_esim_enabled = 1;
     uint32_t relay = 1;
     if (PE_parse_boot_argn("fuxi-nas-relay", &relay, sizeof relay)) bb_nas_relay_on = relay ? 1u : 0u;
+    if (!PE_parse_boot_argn("fims", &bb_ims_fix_on, sizeof bb_ims_fix_on)) bb_ims_fix_on = 0;
+    printf("COACHZ ims-fix: %s (boot-arg fims)\n", bb_ims_fix_on ? "on" : "off");
     printf("COACHZ baseband: the eSIM branch is %s (boot-arg coachz-esim%s)\n",
            bb_esim_enabled ? "on" : "off, UIM passes through to the modem", bb_esim_enabled ? "" : " unset");
   }
@@ -2769,8 +2827,9 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
       IOLockUnlock(bb_lock);
       return 1;
     }
-    const uint32_t fixed = bb_esim_enabled ? cbe_card_status_fix(&bb_esim, r.service,
+    uint32_t fixed = bb_esim_enabled ? cbe_card_status_fix(&bb_esim, r.service,
       static_cast<const uint8_t *>(body), size, bb_fix, sizeof bb_fix) : 0;
+    if (!fixed) fixed = bb_nas_ims_fix(r.service, static_cast<const uint8_t *>(body), size, bb_fix, sizeof bb_fix);
     if (fixed) {
       cbq_frame_header(bb_out, fixed, r.service, r.cid);
       memcpy(bb_out + CBQ_HDR, bb_fix, fixed);
