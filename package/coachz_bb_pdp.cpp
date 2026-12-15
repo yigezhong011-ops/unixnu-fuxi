@@ -18,12 +18,9 @@ extern "C" {
 #include <netinet/ip_var.h>
 #include <netinet/udp.h>
 #include <netinet/udp_var.h>
-#include <netinet/ip6.h>
-#include <netinet6/ip6_var.h>
-#include <netinet/icmp6.h>
 extern struct ipstat ipstat;
-extern struct ip6stat ip6stat;
-extern struct icmp6stat icmp6stat;
+extern uint64_t ip6stat[];    // struct ip6stat: [0] total [1] tooshort [2] toosmall [10] delivered
+extern uint64_t icmp6stat[];  // struct icmp6stat: [3+t] outhist [260] tooshort [261] checksum [264+t] inhist
 extern struct udpstat udpstat;
 }
 
@@ -305,10 +302,10 @@ static void bb_pdp_report(unsigned second)
   printf("COACHZ pdp IP: %u s in %u delivered %u checksum %u short %u badlen %u noroute %u UDP in %u out %u checksum %u noport %u full %u\n",
     second, ipstat.ips_total, ipstat.ips_delivered, ipstat.ips_badsum, ipstat.ips_tooshort, ipstat.ips_badlen, ipstat.ips_noroute,
     udpstat.udps_ipackets, udpstat.udps_opackets, udpstat.udps_badsum, udpstat.udps_noport, udpstat.udps_fullsock);
-  printf("COACHZ pdp IP6: %u s in %llu delivered %llu short %llu toosmall %llu badscope %llu ICMP6 checksum %llu tooshort %llu RA %llu NS %llu NA %llu RS-out %llu\n",
-    second, (unsigned long long)ip6stat.ip6s_total, (unsigned long long)ip6stat.ip6s_delivered, (unsigned long long)ip6stat.ip6s_tooshort,
-    (unsigned long long)ip6stat.ip6s_toosmall, (unsigned long long)ip6stat.ip6s_badscope, (unsigned long long)icmp6stat.icp6s_checksum,
-    (unsigned long long)icmp6stat.icp6s_tooshort, (unsigned long long)icmp6stat.icp6s_inhist[134], (unsigned long long)icmp6stat.icp6s_inhist[135],
-    (unsigned long long)icmp6stat.icp6s_inhist[136], (unsigned long long)icmp6stat.icp6s_outhist[133]);
+  printf("COACHZ pdp IP6: %u s in %llu delivered %llu short %llu toosmall %llu ICMP6 checksum %llu tooshort %llu RA %llu NS %llu NA %llu RS-out %llu NS-out %llu\n",
+    second, (unsigned long long)ip6stat[0], (unsigned long long)ip6stat[10], (unsigned long long)ip6stat[1], (unsigned long long)ip6stat[2],
+    (unsigned long long)icmp6stat[261], (unsigned long long)icmp6stat[260], (unsigned long long)icmp6stat[264 + 134],
+    (unsigned long long)icmp6stat[264 + 135], (unsigned long long)icmp6stat[264 + 136], (unsigned long long)icmp6stat[3 + 133],
+    (unsigned long long)icmp6stat[3 + 135]);
 }
 }
