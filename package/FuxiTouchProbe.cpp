@@ -466,15 +466,20 @@ void fuxi_tsim_probe(struct fuxi_tsim_proc out[2]);
 struct fuxi_tsim_prev { int pid; uint64_t cpu; };
 struct fuxi_tsim_busy { char name[18]; int pid; uint64_t delta, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int base; struct fuxi_tsim_prev *prev; };
 void fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base, struct fuxi_tsim_prev *prev);
+struct fuxi_stk_row { char name[18]; int pid; unsigned idx, slide; int32_t trap; uint64_t pc, lr, fp; };
+struct fuxi_stk_ctx { unsigned n; fuxi_stk_row row[32]; };
+void fuxi_tsim_stacks(unsigned app, struct fuxi_stk_ctx *ctx);
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 }
 static constexpr unsigned kStallSamples = 58, kStallStepMs = 24;   // 0..1392 ms after the tap: the whole opening (was 600 ms; most pauses > 100 ms start later)
 struct StallSample { uint16_t t; uint16_t sbMain, sbProc, bbMain, bbProc; uint8_t sbSt, bbSt, sbRun, bbRun; int16_t sbTrap; uint16_t gpu, flips; uint64_t sbPc, sbLr; };
 struct BusySample { char name[18]; int pid; uint16_t ms10; uint8_t st, run; int16_t trap; uint32_t slide; uint64_t pc; };
 // Allocated at the first simulated tap, not static: kernel __DATA is full (the fileset layout refused ~20 KiB more).
-struct StallStore { StallSample stall[kStallSamples]; BusySample busy[kStallSamples]; fuxi_tsim_prev prev[1024]; };
+struct StallStore { StallSample stall[kStallSamples]; BusySample busy[kStallSamples]; fuxi_tsim_prev prev[1024]; fuxi_stk_ctx stk; };
 static StallStore *gStore;   // busy: same index as stall, filled only while no flip arrives
 static bool gBusyBase;
+static uint8_t gStillRun, gStkDumps;   // still samples in a row; stack dumps so far
+static uint8_t gStkApp;   // the tap number in progress
 static unsigned gStallN;
 static uint32_t gStallSlide;
 static uint64_t gStallPrevSb[2], gStallPrevBb[2];
@@ -505,6 +510,8 @@ static void stallSample(unsigned t, uint32_t flips) {
     if (gStallN >= kStallSamples) return;
     BusySample &b = gStore->busy[gStallN];
     b = {};
+    if (s.flips || !t) gStillRun = 0; else if (gStillRun < 255) ++gStillRun;
+    if (gStillRun == 8 && t < 900 && gStkDumps < 10) {++gStkDumps; fuxi_tsim_stacks(gStkApp, &gStore->stk);}
     if (s.flips) gBusyBase = false;
     else {   // still screen: the first such sample only stores the times, the next ones name the busiest process since then
         fuxi_tsim_busy q;
@@ -613,7 +620,7 @@ static bool simTick(Session &s) {
                 prevClose = closeLastMs ? closeLastMs - 1400 : 0;
                 prevMoving = (k && closeLastMs + 40 >= prevCycleLen) ? 1 : 0;
                 flips0 = last = flips; flipsSeen = firstMs = lastMs = pressFlips = maxGap = maxGapAt = closeLastMs = 0;
-                gStallN = 0; stallSample(0, flips);   // baseline only: sample i (t >= 24 * i ms) covers the 24 ms before it
+                gStkApp = (uint8_t)k; gStallN = 0; stallSample(0, flips);   // baseline only: sample i (t >= 24 * i ms) covers the 24 ms before it
                 gStallN = 0;
             }
             if (gStallN < kStallSamples && t >= (gStallN + 1) * kStallStepMs) stallSample(t, flips);
