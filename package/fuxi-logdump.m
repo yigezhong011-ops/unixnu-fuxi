@@ -175,7 +175,10 @@ static bool urgent(const char *text)
     static const char *const words[] = {"rror", "ail", "fault", "ault", "denied", "Denied", "nvalid", "nable to", "annot",
                                         "imeout", "imed out", "rejected", "not allowed", "unsupported", "nsupported", "-1",
                                         // 12-11: baseband bring-up lines, kept whatever the rate (cc3 lost them at CommCenter start)
-                                        "Fuxi", "Faking", "Fake Boot", "boot state", "bootstage", "Listening for PCI", "boot.mod"};
+                                        "Fuxi", "Faking", "Fake Boot", "boot state", "bootstage", "Listening for PCI", "boot.mod",
+                                        // 12-15: IMS / VoLTE bring-up (Gemini 12:46 keyword groups), kept whatever the rate
+                                        "VoLTE", "VoLte", "VoPS", "Ims Voice", "IMS Pref", "ImsFeature", "ims_feature", "IPTelephony",
+                                        "3GFaceTime", "SipStack", "SipRegistration", "ImsPrefs", "BambiCall"};
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i) if (strstr(text, words[i])) return true;
     return false;
 }
