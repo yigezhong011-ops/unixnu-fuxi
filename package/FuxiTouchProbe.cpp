@@ -463,15 +463,17 @@ static bool gSimStore;   // claude 12-13: fuxi-tsim >= 2000: unlock, open App St
 extern "C" {
 struct fuxi_tsim_proc { uint64_t main_cpu, proc_cpu, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int pid; };
 void fuxi_tsim_probe(struct fuxi_tsim_proc out[2]);
-struct fuxi_tsim_busy { char name[18]; int pid; uint64_t delta, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int base; };
-void fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base);
+struct fuxi_tsim_prev { int pid; uint64_t cpu; };
+struct fuxi_tsim_busy { char name[18]; int pid; uint64_t delta, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int base; struct fuxi_tsim_prev *prev; };
+void fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base, struct fuxi_tsim_prev *prev);
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 }
 static constexpr unsigned kStallSamples = 58, kStallStepMs = 24;   // 0..1392 ms after the tap: the whole opening (was 600 ms; most pauses > 100 ms start later)
 struct StallSample { uint16_t t; uint16_t sbMain, sbProc, bbMain, bbProc; uint8_t sbSt, bbSt, sbRun, bbRun; int16_t sbTrap; uint16_t gpu, flips; uint64_t sbPc, sbLr; };
-static StallSample gStall[kStallSamples];
 struct BusySample { char name[18]; int pid; uint16_t ms10; uint8_t st, run; int16_t trap; uint32_t slide; uint64_t pc; };
-static BusySample gBusy[kStallSamples];   // same index as gStall; filled only while no flip arrives
+// Allocated at the first simulated tap, not static: kernel __DATA is full (the fileset layout refused ~20 KiB more).
+struct StallStore { StallSample stall[kStallSamples]; BusySample busy[kStallSamples]; fuxi_tsim_prev prev[1024]; };
+static StallStore *gStore;   // busy: same index as stall, filled only while no flip arrives
 static bool gBusyBase;
 static unsigned gStallN;
 static uint32_t gStallSlide;
@@ -486,6 +488,7 @@ static uint16_t stallUs100(uint64_t now, uint64_t &prev) {   // CPU time since t
     return (uint16_t)(v > 65535 ? 65535 : v);
 }
 static void stallSample(unsigned t, uint32_t flips) {
+    if (!gStore && !(gStore = (StallStore *)IOMallocZeroData(sizeof(StallStore)))) return;
     fuxi_tsim_proc p[2];
     fuxi_tsim_probe(p);
     const uint32_t gpu = stallGpuCount();
@@ -500,12 +503,12 @@ static void stallSample(unsigned t, uint32_t flips) {
     s.gpu = (uint16_t)(gpu - gStallPrevGpu); s.flips = (uint16_t)(flips - gStallPrevFlips);
     gStallPrevGpu = gpu; gStallPrevFlips = flips;
     if (gStallN >= kStallSamples) return;
-    BusySample &b = gBusy[gStallN];
+    BusySample &b = gStore->busy[gStallN];
     b = {};
     if (s.flips) gBusyBase = false;
     else {   // still screen: the first such sample only stores the times, the next ones name the busiest process since then
         fuxi_tsim_busy q;
-        fuxi_tsim_busiest(&q, gBusyBase ? 0 : 1);
+        fuxi_tsim_busiest(&q, gBusyBase ? 0 : 1, gStore->prev);
         gBusyBase = true;
         if (q.pid) {
             uint64_t ns = 0;
@@ -515,18 +518,18 @@ static void stallSample(unsigned t, uint32_t flips) {
             b.st = (uint8_t)q.main_state; b.run = (uint8_t)q.running; b.trap = (int16_t)q.main_trap; b.slide = q.slide; b.pc = q.main_pc;
         }
     }
-    gStall[gStallN++] = s;
+    gStore->stall[gStallN++] = s;
 }
 // One line per long pause: the samples inside it. Each sample: t ms | SpringBoard main ms (R runnable / W waiting, syscall) /
 // all threads ms (runnable threads) | backboardd main / all | GPU submits | display flips, CPU in ms since the previous sample.
 static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
     static unsigned reports;
-    if (gap < 100 || reports >= 60) return;
+    if (gap < 100 || reports >= 60 || !gStore) return;
     ++reports;
     char line[1200];
     int at = snprintf(line, sizeof line, "[fuxi-tsim-stall] app %u pause %u ms at %u ms:", k, gap, gapAt);
     for (unsigned i = 0; i < gStallN && at < (int)sizeof line - 80; ++i) {
-        const StallSample &s = gStall[i];
+        const StallSample &s = gStore->stall[i];
         if (s.t < gapAt || s.t > gapAt + gap + kStallStepMs) continue;   // samples that end inside the pause, and the one after
         at += snprintf(line + at, sizeof line - (size_t)at, " %u|sb %u.%u%c%d/%u.%u(%u)|bb %u.%u%c/%u.%u(%u)|g%u|f%u", s.t,
                        s.sbMain / 10, s.sbMain % 10, (s.sbSt & 4) ? 'R' : 'W', s.sbTrap, s.sbProc / 10, s.sbProc % 10, s.sbRun,
@@ -535,8 +538,8 @@ static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
     printf("%s\n", line);
     at = snprintf(line, sizeof line, "[fuxi-tsim-busy] app %u pause %u ms at %u ms:", k, gap, gapAt);
     for (unsigned i = 0; i < gStallN && at < (int)sizeof line - 90; ++i) {
-        const StallSample &s = gStall[i];
-        const BusySample &b = gBusy[i];
+        const StallSample &s = gStore->stall[i];
+        const BusySample &b = gStore->busy[i];
         if (!b.pid || s.t < gapAt || s.t > gapAt + gap + kStallStepMs) continue;
         at += snprintf(line + at, sizeof line - (size_t)at, " %u|%s[%d] %u.%u ms (%u) %c%d %llx", s.t, b.name, b.pid, b.ms10 / 10, b.ms10 % 10,
                        b.run, (b.st & 4) ? 'R' : 'W', b.trap, (unsigned long long)(b.pc - b.slide));
@@ -545,7 +548,7 @@ static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
     char pcLine[1200];
     int pat = snprintf(pcLine, sizeof pcLine, "[fuxi-tsim-pc] app %u slide=0x%x:", k, gStallSlide);
     for (unsigned i = 0; i < gStallN && pat < (int)sizeof pcLine - 56; ++i) {
-        const StallSample &s = gStall[i];
+        const StallSample &s = gStore->stall[i];
         if (s.t < gapAt || s.t > gapAt + gap + kStallStepMs) continue;
         pat += snprintf(pcLine + pat, sizeof pcLine - (size_t)pat, " %u|%llx/%llx",
                         s.t, (unsigned long long)s.sbPc, (unsigned long long)s.sbLr);

@@ -512,9 +512,10 @@ fuxi_tsim_probe(struct fuxi_tsim_proc out[2])
 
 /* claude 12-15: while the screen stands still, which other process uses the CPU? All threads' CPU time per process since the previous
  * call; the busiest one that is not SpringBoard, backboardd or the kernel, with its main thread's state. base=1 only stores the times. */
-struct fuxi_tsim_busy { char name[18]; int pid; uint64_t delta, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int base; };
-void fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base);
-static struct { int pid; uint64_t cpu; } gTsimPrev[1024];
+struct fuxi_tsim_prev;
+struct fuxi_tsim_busy { char name[18]; int pid; uint64_t delta, main_pc, main_lr; uint32_t main_state, running, slide; int32_t main_trap; int base; struct fuxi_tsim_prev *prev; };
+struct fuxi_tsim_prev { int pid; uint64_t cpu; };   /* 1024 entries by pid, allocated by FuxiTouchProbe: kernel __DATA has no room */
+void fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base, struct fuxi_tsim_prev *prev);
 
 static int
 tsim_busy_scan(proc_t p, void *arg)
@@ -550,9 +551,9 @@ tsim_busy_scan(proc_t p, void *arg)
 	}
 	task_unlock(task);
 	const unsigned k = (unsigned)pid & 1023;
-	const uint64_t delta = (!out->base && gTsimPrev[k].pid == pid && total > gTsimPrev[k].cpu) ? total - gTsimPrev[k].cpu : 0;
-	gTsimPrev[k].pid = pid;
-	gTsimPrev[k].cpu = total;
+	const uint64_t delta = (!out->base && out->prev[k].pid == pid && total > out->prev[k].cpu) ? total - out->prev[k].cpu : 0;
+	out->prev[k].pid = pid;
+	out->prev[k].cpu = total;
 	if (delta > out->delta) {
 		strlcpy(out->name, name, sizeof(out->name));
 		out->pid = pid; out->delta = delta; out->main_pc = pc; out->main_lr = lr; out->main_trap = (int32_t)trap;
@@ -562,10 +563,11 @@ tsim_busy_scan(proc_t p, void *arg)
 }
 
 void
-fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base)
+fuxi_tsim_busiest(struct fuxi_tsim_busy *out, int base, struct fuxi_tsim_prev *prev)
 {
 	memset(out, 0, sizeof(*out));
 	out->base = base;
+	out->prev = prev;
 	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, tsim_busy_scan, out, NULL, NULL);
 }
 
