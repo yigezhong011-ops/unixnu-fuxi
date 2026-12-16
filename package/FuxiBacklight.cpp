@@ -421,6 +421,23 @@ public:
             onDisplayPower(pwr->unsigned32BitValue() != 0);
             return kIOReturnSuccess;
         }
+        // Pre-lock auto-dim factor (0..65535) from SpringBoard/CoreBrightness DisplayBrightnessFactor:
+        // temporarily dims hardware OLED level without mutating gLastLit or Control Center's slider.
+        if (OSNumber *dim = OSDynamicCast(OSNumber, dictionary->getObject("fuxi-dim-factor"))) {
+            if (!__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
+            uint32_t factor = dim->unsigned32BitValue();
+            if (factor > 65535u) factor = 65535u;
+            uint32_t base = __atomic_load_n(&gLastLit, __ATOMIC_ACQUIRE);
+            if (base < kMinLevel) base = 0x43e;
+            uint32_t target = factor >= 65535u ? base : (uint32_t)(((uint64_t)base * factor + 32767ull) / 65535ull);
+            if (target < kMinLevel) target = kMinLevel;
+            const uint32_t fadeMs = factor >= 65535u ? 120u : 300u;
+            __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)target << 16 | fadeMs, __ATOMIC_RELEASE);
+            if (!__atomic_exchange_n(&gReqScheduled, true, __ATOMIC_ACQ_REL)) {
+                request->setTimeoutUS(1);
+            }
+            return kIOReturnSuccess;
+        }
         // Bounded CoreBrightness runtime diagnostics from backboardd (capped so serial never floods).
         if (OSString *diag = OSDynamicCast(OSString, dictionary->getObject("fuxi-bl-diag"))) {
             static uint32_t diagCount = 0;

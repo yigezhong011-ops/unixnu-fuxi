@@ -616,10 +616,23 @@ static void fuxiObserveBrightnessProp(id keyObj, id propObj) {
         }
         if (factor >= 0.0) {
             const BOOL on = factor > 0.001;
+            const BOOL wasOn = fuxiDisplayOn;
             fuxiDisplayOn = on;
-            if (on) ++fuxiBlOns; else ++fuxiBlOffs;
-            fuxiSendBacklightDiag([NSString stringWithFormat:@"set %@=%@", key, fuxiDescribeVal(propObj)]);
-            fuxiSendBacklightU32(@"fuxi-display-power", on ? 1u : 0u);
+            if (on) {
+                uint32_t dimScaled = factor >= 0.999 ? 65535u : (uint32_t)(factor * 65535.0 + 0.5);
+                if (!wasOn) {
+                    ++fuxiBlOns;
+                    fuxiSendBacklightDiag([NSString stringWithFormat:@"set %@=%@", key, fuxiDescribeVal(propObj)]);
+                    fuxiSendBacklightU32(@"fuxi-display-power", 1u);
+                }
+                if (dimScaled < 65535u || wasOn) {
+                    fuxiSendBacklightU32(@"fuxi-dim-factor", dimScaled);
+                }
+            } else {
+                ++fuxiBlOffs;
+                fuxiSendBacklightDiag([NSString stringWithFormat:@"set %@=%@", key, fuxiDescribeVal(propObj)]);
+                fuxiSendBacklightU32(@"fuxi-display-power", 0u);
+            }
         }
     } else if ([key isEqualToString:@"DisplayMode"] || [key isEqualToString:@"DisplayPower"] || [key isEqualToString:@"DisplayState"]) {
         if ([propObj isKindOfClass:[NSNumber class]]) {
@@ -827,8 +840,27 @@ static void fuxiHookImageIOHdr(void) {
         fuxiOrigHdrMetalCtxInit = (id (*)(id, SEL))method_setImplementation(m, (IMP)fuxiHdrMetalCtxInit);
     }
 }
+// One-time migration on persistent Data partitions created by older Data seeds: remove the bring-up
+// SBDisableAutoDim / SBDontDimOrLockOnAC / SBDisableIdleSleep keys once so native iOS Auto-Lock works
+// out of the box without ever overwriting the user's subsequent Settings -> Display -> Auto-Lock choice.
+static void fuxiMigrateAutoLockPrefs(void) {
+    CFStringRef domain = CFSTR("com.apple.springboard");
+    CFPropertyListRef done = CFPreferencesCopyAppValue(CFSTR("FuxiAutoLockMigrated"), domain);
+    if (done) {
+        CFRelease(done);
+        return;
+    }
+    CFPreferencesSetAppValue(CFSTR("SBDisableAutoDim"), NULL, domain);
+    CFPreferencesSetAppValue(CFSTR("SBDontDimOrLockOnAC"), NULL, domain);
+    CFPreferencesSetAppValue(CFSTR("SBDisableIdleSleep"), NULL, domain);
+    CFPreferencesSetAppValue(CFSTR("FuxiAutoLockMigrated"), kCFBooleanTrue, domain);
+    CFPreferencesAppSynchronize(domain);
+}
 __attribute__((constructor)) static void fuxiStatusBarLayout(void) {
     fuxiHookImageIOHdr();
+    if (!strcmp(getprogname(), "SpringBoard")) {
+        fuxiMigrateAutoLockPrefs();
+    }
     if (!strcmp(getprogname(), "backboardd")) {
         fuxiHookAod();
         for (int i = 1; i <= 20; ++i)
