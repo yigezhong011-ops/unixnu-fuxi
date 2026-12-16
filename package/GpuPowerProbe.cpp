@@ -2221,7 +2221,7 @@ extern "C" uint64_t fuxi_vsync_event_count(unsigned event);
 void fuxiStatThread(void *, wait_result_t) {
     unsigned plead = 0, pleadWindow = 0;
     PE_parse_boot_argn("plead", &plead, sizeof plead);
-    if (plead != 9999 && plead > 4000) plead = 0;
+    if (plead != 9999 && plead > 8000) plead = 0;   // up to one refresh period
     if (plead != 9999 && &native_legacy_present_lead_us) native_legacy_present_lead_us = plead;
     host_cpu_load_info_data_t prev = {};
     mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT;
