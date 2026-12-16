@@ -885,7 +885,16 @@ void native_legacy_display_late_probe(void) {
 extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
                                       uint32_t *readback, uint64_t *affinity) __attribute__((weak_import));
 extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
+// 12-16: fuxi's panel is a command mode panel, so the INTF_1 VSYNC bit never comes (fvb=1: 0 interrupts). fvb=2 takes the tear-effect
+// read pointer instead, as Linux does: dpu_hw_interrupts.c MDP_INTF_REV_7xxx_TEAR (MDP + 0x34800 + 0x1000 * intf: enable 0, status 4,
+// clear 8) and dpu_9_0_sm8550.h intf_1 intr_tear_rd_ptr = bit 2. fvb=3 also reports its time to the render server.
+// The tear check setup itself (INTF_1 + 0x280..) is the boot loader's and is only read.
 namespace fuxi_vblank {
+static const uint64_t kIntf1Base = 0x0ae36000ull;
+static const uint32_t kTearEn = 0x800u, kTearStatus = 0x804u, kTearClear = 0x808u;
+static volatile uintptr_t intf1;
+static volatile uint32_t mode, tearMask = 1u << 2, tearSeen;
+static volatile uint64_t phaseSum, phaseMax, phaseN, stormAt, stormN;
 static const uint64_t kMdssBase = 0x0ae00000ull, kMdssSize = 0x1000ull, kMdpBase = 0x0ae01000ull, kMdpSize = 0x1000ull;
 static const uint32_t kGicIntid = 32u + 83u, kMdssHwIntrStatus = 0x010u, kMdssIntrMdp = 1u << 0;
 static const uint32_t kMdpIntrEn = 0x010u, kMdpIntrStatus = 0x014u, kMdpIntrClear = 0x018u, kIntf1Vsync = 1u << 27;
@@ -899,11 +908,31 @@ static inline uint32_t rd(uintptr_t b, uint32_t o) { return *(volatile uint32_t 
 static inline void wr(uintptr_t b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; __asm__ volatile("dsb sy" ::: "memory"); }
 static void disableHw() {
     if (!mdp) return;
+    if (mode >= 2) { wr(intf1, kTearEn, 0); wr(intf1, kTearClear, tearMask); return; }
     wr(mdp, kMdpIntrEn, rd(mdp, kMdpIntrEn) & ~kIntf1Vsync);
     wr(mdp, kMdpIntrClear, kIntf1Vsync);
 }
 static void irq(void *) {
     if (!mdss || !mdp || faulted) return;
+    if (mode >= 2) {
+        const uint32_t st = rd(intf1, kTearStatus);
+        const uint64_t now = mach_absolute_time();
+        if (!(st & tearMask)) {
+            if (__atomic_fetch_add(&spurious, 1u, __ATOMIC_RELAXED) > 50000u) { faulted = 1; disableHw(); }
+            return;
+        }
+        wr(intf1, kTearClear, st & tearMask);
+        uint64_t second = 0;
+        nanoseconds_to_absolutetime(1000000000ull, &second);
+        if (now - stormAt > second) { stormAt = now; stormN = 0; }
+        stormN = stormN + 1;
+        if (stormN > 1000) { faulted = 2; disableHw(); return; }   // one a refresh is 120 a second
+        __atomic_store_n(&lastAbs, now, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&irqs, 1ull, __ATOMIC_RELAXED);
+        void (*f)(void *) = __atomic_load_n(&cb, __ATOMIC_ACQUIRE);
+        if (f) f(__atomic_load_n(&cbCtx, __ATOMIC_ACQUIRE));
+        return;
+    }
     if (!(rd(mdss, kMdssHwIntrStatus) & kMdssIntrMdp)) {
         if (__atomic_fetch_add(&spurious, 1u, __ATOMIC_RELAXED) > 50000u) { faulted = 1; disableHw(); }
         return;
@@ -920,14 +949,23 @@ static bool ensure() {
     if (state) return state == 1;
     unsigned on = 0;
     PE_parse_boot_argn("fvb", &on, sizeof(on));
-    if (on != 1 || !&armcpu_spi_attach) { state = 2; return false; }
+    if (on < 1 || on > 3 || !&armcpu_spi_attach) { state = 2; return false; }
+    if (on >= 2) {
+        intf1 = (uintptr_t)ml_io_map_unmappable(kIntf1Base, 0x1000, 0x7 /* VM_WIMG_IO */);
+        if (!intf1) { state = 2; printf("fuxi vblank: INTF_1 map failed\n"); return false; }
+        mode = on;
+        printf("fuxi vblank: INTF_1 tear: sel %x en %x vsync %x height %x wrc %x init %x cnt %x thr %x start %x rd %x wr %x line %x auto %x | irq en %x st %x\n",
+               rd(intf1, 0x280), rd(intf1, 0x284), rd(intf1, 0x288), rd(intf1, 0x28c), rd(intf1, 0x290), rd(intf1, 0x294), rd(intf1, 0x298),
+               rd(intf1, 0x29c), rd(intf1, 0x2a0), rd(intf1, 0x2a4), rd(intf1, 0x2a8), rd(intf1, 0x2b0), rd(intf1, 0x2b4),
+               rd(intf1, kTearEn), rd(intf1, kTearStatus));
+    }
     mdss = (uintptr_t)ml_io_map_unmappable(kMdssBase, kMdssSize, 0x7 /* VM_WIMG_IO */);
     mdp = (uintptr_t)ml_io_map_unmappable(kMdpBase, kMdpSize, 0x7 /* VM_WIMG_IO */);
     if (!mdss || !mdp) { state = 2; printf("fuxi vblank: MDSS/MDP map failed\n"); return false; }
     disableHw();   // masked and cleared until GopFramebuffer arms it
     const IOReturn rc = armcpu_spi_attach(kGicIntid, false, irq, nullptr, nullptr, nullptr);
     state = rc == kIOReturnSuccess ? 1 : 2;
-    printf("fuxi vblank: GIC SPI 83 (INTF_1 VSYNC) attach rc=%x -> %s\n", rc, state == 1 ? "on" : "off");
+    printf("fuxi vblank: GIC SPI 83 (%s) attach rc=%x -> %s\n", mode >= 2 ? "INTF_1 tear read pointer" : "INTF_1 VSYNC", rc, state == 1 ? "on" : "off");
     return state == 1;
 }
 }  // namespace fuxi_vblank
@@ -943,8 +981,43 @@ extern "C" void sheng_dpu_vblank_arm(bool enable) {
     if (state != 1 || faulted) return;
     const uint32_t want = enable ? 1u : 0u;
     if (__atomic_exchange_n(&wanted, want, __ATOMIC_ACQ_REL) == want) return;
+    if (mode >= 2 && enable) { wr(intf1, kTearClear, tearMask); wr(intf1, kTearEn, tearMask); return; }
     if (enable) { wr(mdp, kMdpIntrClear, kIntf1Vsync); wr(mdp, kMdpIntrEn, rd(mdp, kMdpIntrEn) | kIntf1Vsync); }
     else disableHw();
 }
 extern "C" uint64_t sheng_dpu_vblank_last_abs(void) { return __atomic_load_n(&fuxi_vblank::lastAbs, __ATOMIC_ACQUIRE); }
 extern "C" uint64_t fuxi_vblank_irq_count(void) { return __atomic_load_n(&fuxi_vblank::irqs, __ATOMIC_RELAXED); }
+// The refresh a frame seen at `seen` (by polling) was taken at. Only fvb=3 answers with it; fvb=2 just measures how far apart they are.
+extern "C" uint64_t fuxi_te_time(uint64_t seen, uint64_t interval) {
+    using namespace fuxi_vblank;
+    const uint64_t te = __atomic_load_n(&lastAbs, __ATOMIC_ACQUIRE);
+    if (mode < 2 || state != 1 || faulted || !te || te > seen || seen - te > interval / 2) return seen;
+    const uint64_t d = seen - te;
+    phaseSum = phaseSum + d; phaseN = phaseN + 1;
+    if (d > phaseMax) phaseMax = d;
+    return mode == 3 ? te : seen;
+}
+// Every 5 s. The status bits come up whether enabled or not: which of them this panel raises, and, when the read pointer is not one of
+// them, the next best (write pointer 1, auto refresh done 0, then the others).
+extern "C" void fuxi_vblank_report(void) {
+    using namespace fuxi_vblank;
+    if (mode < 2 || state != 1) return;
+    const uint32_t raw = rd(intf1, kTearStatus);
+    tearSeen = tearSeen | raw;
+    uint64_t avg = 0, top = 0;
+    const uint64_t n = phaseN;
+    absolutetime_to_nanoseconds(n ? phaseSum / n : 0, &avg);
+    absolutetime_to_nanoseconds(phaseMax, &top);
+    printf("[fuxi-te] mode %u mask %x raw %x seen %x en %x spurious %u fault %u | seen after TE avg %u us max %u us n %u | cnt %x line %x\n", mode, tearMask, raw,
+           tearSeen, rd(intf1, kTearEn), spurious, faulted, (unsigned)(avg / 1000), (unsigned)(top / 1000), (unsigned)n, rd(intf1, 0x298), rd(intf1, 0x2b0));
+    phaseSum = phaseMax = phaseN = 0;
+    const uint32_t other = raw & ~tearMask;
+    if (other) wr(intf1, kTearClear, other);
+    if (!irqs && !faulted && tearSeen && !(tearSeen & tearMask)) {
+        const uint32_t pick = (tearSeen & 2u) ? 2u : (tearSeen & 1u) ? 1u : tearSeen & (0u - tearSeen);
+        if (wanted) wr(intf1, kTearEn, 0);
+        tearMask = pick;
+        if (wanted) wr(intf1, kTearEn, pick);
+        printf("fuxi vblank: the read pointer bit never came, using bit mask %x\n", pick);
+    }
+}

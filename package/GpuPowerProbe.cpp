@@ -2211,6 +2211,7 @@ static void fuxiPipeReport(FuxiPipeState &st) {
 }
 // native_legacy_anim (Kerfand r307 GopFramebuffer counter) does not exist in our upstream: the [fuxi-anim] line is left out.
 extern "C" uint64_t fuxi_vblank_irq_count(void) __attribute__((weak_import));
+extern "C" void fuxi_vblank_report(void) __attribute__((weak_import));
 extern "C" __attribute__((weak)) bool native_legacy_phase1_snapshot(uint64_t *out, unsigned count);
 // fuxi 12-16: Kerfand/UniXNU-fuxi's presentation lead (there set at run time by fuxi-ctl.py lead US): the frame info times reach the
 // render server this much early, so it starts the next frame earlier. plead=<us> fixes it; plead=9999 goes through 0, 1000, 2000
@@ -2269,6 +2270,7 @@ void fuxiStatThread(void *, wait_result_t) {
             if (plead == 9999 && &native_legacy_present_lead_us) native_legacy_present_lead_us = (++pleadWindow / 4 % 4) * 1000;
         }
         if (&fuxi_vblank_irq_count) printf("[fuxi-vblank] irqs %llu\n", (unsigned long long)fuxi_vblank_irq_count());   // 12-14: fvb=1 hardware VBlank
+        if (&fuxi_vblank_report) fuxi_vblank_report();
         if (sheng_cpufreq_poll) sheng_cpufreq_poll();   // refresh native_cpufreq_row (nothing else calls it on fuxi)
         const uint32_t flips = &native_legacy_direct[0] ? native_legacy_direct[0] : 0;
         const uint32_t fps = (flips - prevFlips) / 5; prevFlips = flips;

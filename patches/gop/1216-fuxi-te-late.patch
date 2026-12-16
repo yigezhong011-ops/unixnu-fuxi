@@ -1,0 +1,53 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index f463ade..c33fb56 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -458,6 +458,12 @@ IOReturn nativeSendAsyncResult(io_user_reference_t *reference,IOReturn result,io
+ // [0] clients on, [1] word mask, [2] swaps reported, [3] notifications sent, [4] last send error, [5] period (ns), [6] latch seen
+ // later than the clock: last us, [7] clock restarts.
+ extern "C" {volatile uint32_t native_legacy_frame_info[8]; volatile uint32_t native_legacy_present_lead_us;}
++// fuxi 12-16: why a frame came to the panel later than one refresh after the one before it. [0] such frames, [1] handed over after the
++// refresh it should have made, [2] handed over in the half interval before it, [3] handed over in time but the GPU was not done,
++// [4] flipped in time but not taken by the panel, [5] sum of hand-over to panel (us), [6] sum of fence waits (us), [7] all frames.
++extern "C" {volatile uint32_t native_legacy_late[8];}
++// The board's tear-effect time for a frame seen on the panel at `seen` (the same value when there is none).
++extern "C" uint64_t fuxi_te_time(uint64_t seen,uint64_t interval) __attribute__((weak_import));
+ // The panel's latch is seen by polling, so always late by up to a few hundred us; the render server drops a time that is more than
+ // 1/16 interval off. The clock follows the earliest sightings and learns the panel's real period.
+ struct NativeLatchClock {
+@@ -1252,6 +1258,23 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             break;
+         }
+     }
++    void noteLate(const OriginalLegacySwapRequest *request,uint64_t shown,bool pending) {
++        static uint64_t previous=0;
++        if(pending || !vsyncInterval){previous=0;return;}
++        const uint64_t before=previous;previous=shown;
++        native_legacy_late[7]=native_legacy_late[7]+1;
++        if(!before || shown<=before)return;
++        const uint64_t gap=shown-before;
++        if(gap<vsyncInterval+vsyncInterval/2 || gap>vsyncInterval*12)return;
++        const uint64_t due=shown-vsyncInterval,given=validatedMachAt(request);
++        native_legacy_late[0]=native_legacy_late[0]+1;
++        const unsigned why=given>due?1:given+vsyncInterval/2>due?2:latchStart>due?3:4;
++        native_legacy_late[why]=native_legacy_late[why]+1;
++        uint64_t ns=0;
++        if(given && shown>given)absolutetime_to_nanoseconds(shown-given,&ns);
++        native_legacy_late[5]=native_legacy_late[5]+uint32_t(ns/1000);
++        native_legacy_late[6]=native_legacy_late[6]+lastFenceWaitUs;
++    }
+     static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
+     void latchTick() {
+         if(!latchRequest)return;
+@@ -1371,9 +1394,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         const int prevShown=shownSlot;
+         shownSlot=pendingSlot;pendingSlot=-1;
+         stat(10);note(5,shownSlot,latchRequest);
++        noteLate(latchRequest,latchNow,pending);
+         const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
+ #if defined(NATIVE_LEGACY_FRAME_INFO)
+-        const uint64_t confirmedTime=pending?0:(nativeFrameInfoEnabled()?latchClock.observe(latchNow,vsyncInterval):latchNow);
++        const uint64_t confirmedTime=pending?0:(nativeFrameInfoEnabled()?latchClock.observe(&fuxi_te_time?fuxi_te_time(latchNow,vsyncInterval):latchNow,vsyncInterval):latchNow);
+ #else
+         const uint64_t confirmedTime=pending?0:latchNow;
+ #endif
