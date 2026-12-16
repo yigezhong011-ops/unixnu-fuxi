@@ -30,3 +30,5 @@ fuxi-madvise-free-gate.patch
 fuxi-perf-strip-dev-overhead.patch
 fuxi-interrupt-masked-off.patch
 fuxi-native-metal-cache-access.patch
+fuxi-camera-hal-mount.patch
+fuxi-camera-dev-sandbox.patch
