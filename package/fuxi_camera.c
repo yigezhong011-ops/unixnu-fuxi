@@ -297,10 +297,21 @@ static int vote(const uint32_t *addresses, const uint32_t *values, unsigned coun
     if (!n) return -EINVAL;
     if (!sm8550_apps_smmu_lock()) return -EBUSY;
     for (unsigned i = 0; i < n; ++i) wr(&gRsc, FC_RSC_TCS + writes[i].offset, writes[i].value);
-    IOSleep(2);
+    /* Completion as memBcmTcsComplete() of CpuFreqProbe.cpp sees it: the TCS is idle and every command has completed (bit 16). */
+    const uint32_t base = tcs * gLayout.tcs_stride;
+    int done = 0;
+    for (unsigned t = 0; t < 10 && !done; ++t) {
+        IOSleep(1);
+        done = (rd(&gRsc, FC_RSC_TCS + gLayout.irq_status) & (1u << tcs)) != 0;
+        if (done || !(rd(&gRsc, FC_RSC_TCS + base + gLayout.status) & 1u)) continue;
+        done = 1;
+        for (unsigned c = 0; c < count; ++c)
+            if (!(rd(&gRsc, FC_RSC_TCS + base + gLayout.cmd_stride * c + gLayout.cmd_data + 4u) & (1u << 16))) done = 0;
+    }
     const unsigned m = qcom_rpmh_finish(&gLayout, tcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr(&gRsc, FC_RSC_TCS + writes[i].offset, writes[i].value);
     sm8550_apps_smmu_unlock();
+    if (!done) { printf("FUXI CAMERA: rpmh vote did not complete\n"); return -ETIMEDOUT; }
     return 0;
 }
 static int voteRail(struct fc_rail_state *rail, int on)
@@ -320,7 +331,7 @@ static int voteRail(struct fc_rail_state *rail, int on)
     }
     printf("FUXI CAMERA: rail %s %s %u mV (mode=%u) %s rc=%d\n", rail->spec.role, rail->spec.name, rail->spec.mv,
         rail->spec.mode, on ? "on" : "off", rc);
-    if (!rc) rail->on = on;
+    if (!rc || (on && rc == -ETIMEDOUT)) rail->on = on;  // a vote that timed out may still land: power it down too
     return rc;
 }
 static int voteBcm(const char *name, uint32_t address, int on)
