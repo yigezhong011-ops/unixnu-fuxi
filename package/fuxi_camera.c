@@ -2859,6 +2859,8 @@ static void cameraThread(void *arg, wait_result_t result)
         reportCamcc("after", probe_hw);
     }
     printf("FUXI CAMERA: done mode %u sensor=%u (%s) result %d\n", mode, probe_id, probe_hw->name, rc);
+    IOSleep(35000);
+    printf("FUXI CAMERA: late-summary mode=%u sensor=%u (%s) result=%d\n", mode, probe_id, probe_hw->name, rc);
     thread_terminate(current_thread());
 }
 

@@ -11,6 +11,7 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <libkern/libkern.h>
 
 extern "C" {
 #include "BootResetCore.h"
@@ -43,6 +44,10 @@ uint32_t gApids;
 int gApid[3] = {-1, -1, -1};
 int gOwner[3] = {-1, -1, -1};
 fuxi_hap_dev_t gDev;
+char gReadyMsg[220];
+char gBootTestMsg[220];
+char gCoilAuditMsg[220];
+bool gDiagReprinted = false;
 IOLock *gLock;
 Request gReq;
 uint64_t gStopDeadline;
@@ -144,9 +149,11 @@ void workerThread(void *, wait_result_t) {
     if (rc) { fail(5, rc); return; }
 
     native_haptics_stats[0] = 3;
-    printf("[fuxi-haptics] PM8550B HAP525_HV ready: apid=(%d,%d,%d) rev=(%u.%u,ptn=%u,hbst=%#x) hv=%u clamp5v=%u fault=%#x\n",
-           gApid[0], gApid[1], gApid[2], gDev.cfg_rev2, gDev.cfg_rev1, gDev.ptn_rev2,
-           gDev.hbst_rev, gDev.is_hv, gDev.clamp_5v, gDev.last_fault);
+    snprintf(gReadyMsg, sizeof(gReadyMsg),
+             "[fuxi-haptics] PM8550B HAP525_HV ready: apid=(%d,%d,%d) rev=(%u.%u,ptn=%u,hbst=%#x) hv=%u clamp5v=%u fault=%#x",
+             gApid[0], gApid[1], gApid[2], gDev.cfg_rev2, gDev.cfg_rev1, gDev.ptn_rev2,
+             gDev.hbst_rev, gDev.is_hv, gDev.clamp_5v, gDev.last_fault);
+    printf("%s\n", gReadyMsg);
 
     // Optional boot confirmation test (haptics=2 only; default haptics=1 stays silent before the Apple logo).
     if (gMode >= 2) {
@@ -160,14 +167,17 @@ void workerThread(void *, wait_result_t) {
             rc_tap = fuxi_hap_play_tap(&gDev, 1000u);
             syncStats(rc_tap);
         }
-        printf("[fuxi-haptics] boot test rc=%d/%d hpwr=%#x->%#x hbst=(fol=%#x en=%#x st4=%#x) cfg=(en=%#x play=%#x vmax=%#x wf=%#x amp=%#x) fault=%#x\n",
-               rc_dir, rc_tap, pre.hpwr_intf, mid.hpwr_intf,
-               mid.hbst_follow, mid.hbst_vreg_en, mid.hbst_status4,
-               mid.en_ctl, mid.spmi_play, mid.vmax, mid.drv_wf, mid.ptn_direct,
-               gDev.last_fault);
-        printf("[fuxi-haptics] coil audit imp=%u(%umOhm) mod_src=%#x prio=%#x swr=%#x hpwr_ctl=%#x vset=%#x hdrm=%#x duty=%#x\n",
-               mid.lra_imp, (unsigned)mid.lra_imp * 250u, mid.mod_src,
-               mid.trig_prio, mid.swr_acc, mid.hpwr_ctl, mid.vset_cfg, mid.vmax_hdrm, mid.drv_duty);
+        snprintf(gBootTestMsg, sizeof(gBootTestMsg),
+                 "[fuxi-haptics] boot test rc=%d/%d hpwr=%#x->%#x hbst=(fol=%#x en=%#x st4=%#x) cfg=(en=%#x play=%#x vmax=%#x wf=%#x amp=%#x) fault=%#x",
+                 rc_dir, rc_tap, pre.hpwr_intf, mid.hpwr_intf,
+                 mid.hbst_follow, mid.hbst_vreg_en, mid.hbst_status4,
+                 mid.en_ctl, mid.spmi_play, mid.vmax, mid.drv_wf, mid.ptn_direct,
+                 gDev.last_fault);
+        snprintf(gCoilAuditMsg, sizeof(gCoilAuditMsg),
+                 "[fuxi-haptics] coil audit imp=%u(%umOhm) mod_src=%#x prio=%#x swr=%#x hpwr_ctl=%#x vset=%#x hdrm=%#x duty=%#x",
+                 mid.lra_imp, (unsigned)mid.lra_imp * 250u, mid.mod_src,
+                 mid.trig_prio, mid.swr_acc, mid.hpwr_ctl, mid.vset_cfg, mid.vmax_hdrm, mid.drv_duty);
+        printf("%s\n%s\n", gBootTestMsg, gCoilAuditMsg);
     }
 
     // Event-driven request + deadline-watchdog loop (zero polling when idle).
@@ -182,6 +192,17 @@ void workerThread(void *, wait_result_t) {
             IOLockUnlock(gLock);
             rc = fuxi_hap_stream_start_or_update(&gDev, amp);
             syncStats(rc);
+            if (!gDiagReprinted) {
+                gDiagReprinted = true;
+                fuxi_hap_diag_t live = {};
+                fuxi_hap_read_diag(&gDev, &live);
+                if (gReadyMsg[0]) printf("%s [reprint]\n", gReadyMsg);
+                if (gBootTestMsg[0]) printf("%s [reprint]\n", gBootTestMsg);
+                if (gCoilAuditMsg[0]) printf("%s [reprint]\n", gCoilAuditMsg);
+                printf("[fuxi-haptics] live-diag (first stream): rc=%d hpwr=%#x en=%#x play=%#x vmax=%#x amp=%#x fault=%#x hbst=(fol=%#x en=%#x st4=%#x)\n",
+                       rc, live.hpwr_intf, live.en_ctl, live.spmi_play, live.vmax, live.ptn_direct,
+                       live.fault_status, live.hbst_follow, live.hbst_vreg_en, live.hbst_status4);
+            }
             IOLockLock(gLock);
             continue;
         }
