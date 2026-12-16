@@ -48,6 +48,8 @@ char gReadyMsg[220];
 char gBootTestMsg[220];
 char gCoilAuditMsg[220];
 bool gDiagReprinted = false;
+volatile uint32_t gSetCalls = 0;
+volatile uint32_t gStopCalls = 0;
 IOLock *gLock;
 Request gReq;
 uint64_t gStopDeadline;
@@ -293,6 +295,7 @@ extern "C" int fuxi_haptics_pulse(uint32_t strength_milli, uint32_t duration_ms)
 extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms) {
     if (native_haptics_stats[0] < 3 || !gLock) return -19;
     if (amp == 0u || duration_ms == 0u) {
+        __atomic_fetch_add(&gStopCalls, 1u, __ATOMIC_RELAXED);
         IOLockLock(gLock);
         gReq.stream_pending = 0;
         gReq.stop_req = 1;
@@ -303,7 +306,6 @@ extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms) {
     if (amp > FUXI_HAP_MAX_SINE_AMP) amp = FUXI_HAP_MAX_SINE_AMP;
     if (duration_ms < 12u) duration_ms = 12u;
     if (duration_ms > 500u) duration_ms = 500u;
-    static volatile uint32_t gSetCalls = 0;
     const uint32_t n = __atomic_fetch_add(&gSetCalls, 1u, __ATOMIC_RELAXED);
     if (n < 16u) {
         printf("[fuxi-haptics] stream #%u amp=%#x dur=%ums\n", n, amp, duration_ms);
@@ -316,4 +318,16 @@ extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms) {
     IOLockWakeup(gLock, &gStopDeadline, false);
     IOLockUnlock(gLock);
     return 0;
+}
+
+extern "C" void fuxi_haptics_report(void) {
+    static uint32_t tick = 0;
+    if ((tick++ & 1u) != 0u) return;   // called every 5 s -> print every 10 s
+    const uint32_t setN = __atomic_load_n(&gSetCalls, __ATOMIC_RELAXED);
+    const uint32_t stopN = __atomic_load_n(&gStopCalls, __ATOMIC_RELAXED);
+    printf("[fuxi-haptics] stats state=%d set=%u stop=%u ok=%d/%d err=%d fault=%#x rc=%d\n",
+           native_haptics_stats[0], setN, stopN,
+           native_haptics_stats[7], native_haptics_stats[6],
+           native_haptics_stats[8], (unsigned)((native_haptics_stats[5] >> 8) & 0xff),
+           native_haptics_stats[9]);
 }
