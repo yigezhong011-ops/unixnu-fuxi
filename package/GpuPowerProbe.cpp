@@ -2212,7 +2212,16 @@ static void fuxiPipeReport(FuxiPipeState &st) {
 // native_legacy_anim (Kerfand r307 GopFramebuffer counter) does not exist in our upstream: the [fuxi-anim] line is left out.
 extern "C" uint64_t fuxi_vblank_irq_count(void) __attribute__((weak_import));
 extern "C" __attribute__((weak)) bool native_legacy_phase1_snapshot(uint64_t *out, unsigned count);
+// fuxi 12-16: Kerfand/UniXNU-fuxi's presentation lead (there set at run time by fuxi-ctl.py lead US): the frame info times reach the
+// render server this much early, so it starts the next frame earlier. plead=<us> fixes it; plead=9999 goes through 0, 1000, 2000
+// and 3000 us, 20 s each, so one run compares them. Default 0.
+extern "C" volatile uint32_t native_legacy_present_lead_us __attribute__((weak));
+extern "C" uint64_t fuxi_vsync_event_count(unsigned event);
 void fuxiStatThread(void *, wait_result_t) {
+    unsigned plead = 0, pleadWindow = 0;
+    PE_parse_boot_argn("plead", &plead, sizeof plead);
+    if (plead != 9999 && plead > 4000) plead = 0;
+    if (plead != 9999 && &native_legacy_present_lead_us) native_legacy_present_lead_us = plead;
     host_cpu_load_info_data_t prev = {};
     mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT;
     host_statistics(host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&prev, &n);
@@ -2252,8 +2261,12 @@ void fuxiStatThread(void *, wait_result_t) {
         }
         if (&native_legacy_frame_info[0]) {   // fuxi 12-16: frame info notifications (lfi=0: off)
             const volatile uint32_t *fi = native_legacy_frame_info;
-            printf("[fuxi-frame-info] clients %u mask %x swaps %u sent %u err %x period %u ns over %u us restarts %u\n", fi[0], fi[1], fi[2], fi[3],
-                   fi[4], fi[5], fi[6], fi[7]);
+            printf("[fuxi-frame-info] clients %u mask %x swaps %u sent %u err %x period %u ns over %u us restarts %u lead %u us | vsync timer arm %llu tick %llu stop %llu late %llu\n", fi[0], fi[1], fi[2], fi[3],
+                   fi[4], fi[5], fi[6], fi[7], &native_legacy_present_lead_us ? native_legacy_present_lead_us : 0,
+                   (unsigned long long)fuxi_vsync_event_count(0), (unsigned long long)fuxi_vsync_event_count(1),
+                   (unsigned long long)fuxi_vsync_event_count(2), (unsigned long long)fuxi_vsync_event_count(3));
+            // the line above reports the lead used in the 5 s that just ended; the next value starts here
+            if (plead == 9999 && &native_legacy_present_lead_us) native_legacy_present_lead_us = (++pleadWindow / 4 % 4) * 1000;
         }
         if (&fuxi_vblank_irq_count) printf("[fuxi-vblank] irqs %llu\n", (unsigned long long)fuxi_vblank_irq_count());   // 12-14: fvb=1 hardware VBlank
         if (sheng_cpufreq_poll) sheng_cpufreq_poll();   // refresh native_cpufreq_row (nothing else calls it on fuxi)

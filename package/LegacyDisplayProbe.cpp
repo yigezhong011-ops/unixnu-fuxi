@@ -360,6 +360,7 @@ void native_legacy_swap_stage(unsigned stage) {
 static volatile uint64_t vsyncEvents[6];
 static volatile unsigned vsyncHz;
 
+uint64_t fuxi_vsync_event_count(unsigned event) {return event < 6 ? vsyncEvents[event] : 0;}
 void native_legacy_vsync_observed(unsigned event, unsigned hz) {
     if (event < 6) vsyncEvents[event] = vsyncEvents[event] + 1;
     vsyncHz = hz;
