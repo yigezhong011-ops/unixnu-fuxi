@@ -1017,6 +1017,7 @@ extern "C" void fuxi_vblank_report(void) {
         const uint32_t pick = (tearSeen & 2u) ? 2u : (tearSeen & 1u) ? 1u : tearSeen & (0u - tearSeen);
         if (wanted) wr(intf1, kTearEn, 0);
         tearMask = pick;
+        wr(intf1, kTearClear, pick);
         if (wanted) wr(intf1, kTearEn, pick);
         printf("fuxi vblank: the read pointer bit never came, using bit mask %x\n", pick);
     }
