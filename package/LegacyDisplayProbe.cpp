@@ -1010,7 +1010,7 @@ extern "C" void fuxi_vblank_report(void) {
     absolutetime_to_nanoseconds(phaseMax, &top);
     printf("[fuxi-te] mode %u mask %x raw %x seen %x en %x spurious %u fault %u | seen after TE avg %u us max %u us n %u | cnt %x line %x\n", mode, tearMask, raw,
            tearSeen, rd(intf1, kTearEn), spurious, faulted, (unsigned)(avg / 1000), (unsigned)(top / 1000), (unsigned)n, rd(intf1, 0x298), rd(intf1, 0x2b0));
-    phaseSum = phaseMax = phaseN = 0;
+    phaseSum = 0; phaseMax = 0; phaseN = 0;
     const uint32_t other = raw & ~tearMask;
     if (other) wr(intf1, kTearClear, other);
     if (!irqs && !faulted && tearSeen && !(tearSeen & tearMask)) {
