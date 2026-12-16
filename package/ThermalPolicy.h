@@ -40,6 +40,37 @@ static inline void sheng_thermal_mem_update(int *active, int32_t mem_mc)
     }
 }
 
+/* Distinguish genuine heavy rendering from light 60 Hz compositor/spinner/clock redraws so
+ * idle 60 Hz GPU submits do not pin Prime X3 at 2.96 GHz, L3 at 1.80 GHz, and LPDDR5X at Tier 2. */
+static inline int sheng_cpufreq_heavy_framing(
+    int framing,
+    int boost,
+    uint32_t d1_busy_pm,
+    uint32_t d2_busy_pm,
+    uint32_t sum_busy_pm)
+{
+    if (!framing) return 0;
+    if (d2_busy_pm >= 350u || d1_busy_pm >= 400u || sum_busy_pm >= 1800u) return 1;
+    if (boost && (d2_busy_pm >= 150u || d1_busy_pm >= 200u)) return 1;
+    return 0;
+}
+
+/* Decide shared L3 + LPDDR5X/ACV memory BCM tier (0=min, 1=mid, 2=max). */
+static inline uint32_t sheng_cpufreq_mem_tier(
+    int display_on,
+    int heavy_framing,
+    int boost,
+    uint32_t d0_busy_pm,
+    uint32_t d1_busy_pm,
+    uint32_t d2_busy_pm,
+    uint32_t sum_busy_pm)
+{
+    if (!display_on) return 0u;
+    if (heavy_framing || d2_busy_pm >= 550u || d1_busy_pm >= 550u || sum_busy_pm >= 3000u) return 2u;
+    if (boost || d2_busy_pm >= 250u || d1_busy_pm >= 300u || d0_busy_pm >= 500u || sum_busy_pm >= 1500u) return 1u;
+    return 0u;
+}
+
 /* Domain-aware active thermal cap (% of non-turbo max):
  * - PR #171 board safety overrides always win: SLEEPING (4) -> E floor / P 50%; TRAPPING (3) -> E floor / P 65%.
  * - E-cluster (d0, 3xA510) sheds power FIRST when P clusters are warm (>= 85 C) or under HW LMh, freeing SoC power

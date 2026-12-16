@@ -851,7 +851,6 @@ void governorThread(void *, wait_result_t) {
         }
         const bool displayOn = __atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE);
         const bool framing = displayOn && t < frameEnd;
-        if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         const bool boost = displayOn && t < boostEnd;
         prevBoost = boost;
         uint64_t busy[3] = {};   // per mille of the busiest CPU
@@ -864,12 +863,17 @@ void governorThread(void *, wait_result_t) {
             cpuBusy[c] = (uint32_t)b;
             if (b > busy[d]) busy[d] = b;
         }
+        uint32_t sumBusy = 0;
+        for (unsigned c = 0; c < kCpus; ++c) sumBusy += cpuBusy[c];
+        const bool heavyFraming = sheng_cpufreq_heavy_framing(
+            framing ? 1 : 0, boost ? 1 : 0, (uint32_t)busy[1], (uint32_t)busy[2], sumBusy) != 0;
+        if (heavyFraming) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         uint64_t ns = 0;
         absolutetime_to_nanoseconds(dt, &ns);
         winNs += ns;
         native_cpufreq_rec rec = {};
         rec.abs = t;
-        rec.flags = (boost ? 1 : 0) | (framing ? 2 : 0);
+        rec.flags = (boost ? 1 : 0) | (heavyFraming ? 2 : 0);
         IOLockLock(gLock);
         snapshotBegin(t, ns, cpuBusy, rec.flags);
         ShengThermalBoostSnapshot tsnap = {};
@@ -970,7 +974,7 @@ void governorThread(void *, wait_result_t) {
                     fullState[d] += stateKHz / 1000;
                 }
             }
-            if (framing && (d > 0 || gThermalLegacy)) {
+            if (heavyFraming && (d > 0 || gThermalLegacy)) {
                 const uint32_t floorPct = (!gThermalLegacy && d == 2) ? gPrimeFramePct : gFramePct;
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[nonTurboMax] * floorPct) ++want;
             }
@@ -1084,12 +1088,9 @@ void governorThread(void *, wait_result_t) {
             rec.state_mhz[d] = (uint16_t)(gSnapshot.domain[d].stateKHz / 1000);
             rec.busy_pm[d] = (uint16_t)busy[d];
         }
-        uint32_t sumBusy = 0;
-        for (unsigned c = 0; c < kCpus; ++c) sumBusy += cpuBusy[c];
-        uint32_t wantTier = 0;
-        if (!displayOn) wantTier = 0;
-        else if (framing || boost || busy[2] >= 500 || busy[1] >= 500 || sumBusy >= 3000) wantTier = 2;
-        else if (busy[2] >= 200 || busy[1] >= 200 || busy[0] >= 500 || sumBusy >= 1500) wantTier = 1;
+        const uint32_t wantTier = sheng_cpufreq_mem_tier(
+            displayOn ? 1 : 0, heavyFraming ? 1 : 0, boost ? 1 : 0,
+            (uint32_t)busy[0], (uint32_t)busy[1], (uint32_t)busy[2], sumBusy);
         if (gL3.va && gMode >= 4) voteL3Tier(wantTier);
         else if (gL3.va && gMode >= 3 && gL3.voted < 0 && (rd32(gL3.va, kRegEnable) & 1)) voteL3();
         snapshotL3();
