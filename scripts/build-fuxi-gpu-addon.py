@@ -1355,6 +1355,33 @@ def main():
                 struct.pack_into('<IIQ', cur, 8, cur_count + hal_added, cur_res, len(cur))
                 candidate_addon.write_bytes(cur)
                 print(f'PASS: appended Apple-signed BTAudioHALPlugin.driver ({hal_added} files) after owner-trust scan ({len(cur)} bytes)')
+        if os.environ.get('FUXI_CAMERA_HAL') == '1' and args.target != 'macos27':
+            cam_dir = work / 'camera-hal'
+            subprocess.run([sys.executable, str(device / 'scripts/build-camera-hal.py'), str(cam_dir), args.target], check=True)
+            cam_rep = json.loads((cam_dir / 'report.json').read_text())
+            v57_cache = unixnu / f'out/fuxi/{args.os}/fuxi/os-camera-v57'
+            if not (v57_cache / 'CameraSetup.plist').is_file():
+                dmg = next((x for x in (unixnu / 'out/ipsw').rglob('*.dmg') if x.stat().st_size > 500_000_000), None)
+                if dmg is not None:
+                    mnt = work / 'cam-osmnt'
+                    mnt.mkdir(parents=True, exist_ok=True)
+                    subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mnt), str(dmg)], check=True, stdout=subprocess.DEVNULL)
+                    try:
+                        src_v57 = mnt / 'System/Library/PrivateFrameworks/CMCapture.framework/V57'
+                        if src_v57.is_dir():
+                            v57_cache.mkdir(parents=True, exist_ok=True)
+                            for pf in src_v57.glob('*.plist'):
+                                shutil.copy2(pf, v57_cache / pf.name)
+                    finally:
+                        subprocess.run(['hdiutil', 'detach', str(mnt), '-force'], check=False, stdout=subprocess.DEVNULL)
+            app_cmd = [sys.executable, str(device / 'scripts/append-camera-addon.py'), '--target', args.target]
+            if (v57_cache / 'CameraSetup.plist').is_file():
+                app_cmd += ['--os-camera-v57', str(v57_cache)]
+            app_cmd.append(str(candidate_addon))
+            subprocess.run(app_cmd, check=True)
+            if cam_rep['cdhash'] not in hashes:
+                hashes.append(cam_rep['cdhash'])
+            print(f"PASS: bundled ISP.mediacapture ({cam_rep['cdhash']}) + V57 plists via FUXI_CAMERA_HAL=1")
         candidate_trust = work / 'owner-trust.bundle'
         subprocess.run(
             [sys.executable, str(unixnu / 'scripts/trust-append-module.py'), str(apple_trust), str(candidate_trust), *hashes],
