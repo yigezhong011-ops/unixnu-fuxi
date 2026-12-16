@@ -29,12 +29,12 @@ index f463ade..c33fb56 100644
 +        if(gap<vsyncInterval+vsyncInterval/2 || gap>vsyncInterval*12)return;
 +        const uint64_t due=shown-vsyncInterval,given=validatedMachAt(request);
 +        native_legacy_late[0]=native_legacy_late[0]+1;
-+        const unsigned why=given>due?1:given+vsyncInterval/2>due?2:latchStart>due?3:4;
++        const unsigned why=!given?4:given>due?1:given+vsyncInterval/2>due?2:latchStart>due?3:4;
 +        native_legacy_late[why]=native_legacy_late[why]+1;
 +        uint64_t ns=0;
 +        if(given && shown>given)absolutetime_to_nanoseconds(shown-given,&ns);
 +        native_legacy_late[5]=native_legacy_late[5]+uint32_t(ns/1000);
-+        native_legacy_late[6]=native_legacy_late[6]+lastFenceWaitUs;
++        native_legacy_late[6]=native_legacy_late[6]+(phase1?pendingFenceWaitUs:lastFenceWaitUs);   // lastFenceWaitUs may already be the next frame's
 +    }
      static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
      void latchTick() {

@@ -1465,7 +1465,7 @@ extern "C" void sheng_audio_probe(void) {
     unsigned mode = 0;
     // fuxi Audio: default mode=5 (serve speakers + bring up WCD938x microphone path;
     // audio=1 is speaker-only, audio=7 adds 1500 ms 750 Hz test tone, audio=0 disables).
-    if (!PE_parse_boot_argn("audio", &mode, sizeof mode)) mode = 5;
+    if (!PE_parse_boot_argn("audio", &mode, sizeof mode)) mode = 1;   // fuxi: speaker only, as before; 5 also powers the microphones
     if (!mode || mode > 15 || native_audio_stats[0]) return;
     gAudio.mode = mode;
     gAudio.toneMs = (mode & 2) ? 1500 : 0;

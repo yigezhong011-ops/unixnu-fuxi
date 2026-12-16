@@ -924,7 +924,7 @@ static void irq(void *) {
         wr(intf1, kTearClear, st & tearMask);
         uint64_t second = 0;
         nanoseconds_to_absolutetime(1000000000ull, &second);
-        if (now - stormAt > second) { stormAt = now; stormN = 0; }
+        if (now - stormAt > second) { stormAt = now; stormN = 0; spurious = 0; }   // a clear that lands late may ring twice: not a fault over hours
         stormN = stormN + 1;
         if (stormN > 1000) { faulted = 2; disableHw(); return; }   // one a refresh is 120 a second
         __atomic_store_n(&lastAbs, now, __ATOMIC_RELEASE);
