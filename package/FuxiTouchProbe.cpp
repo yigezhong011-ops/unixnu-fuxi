@@ -643,9 +643,9 @@ static void stillDump(unsigned k, unsigned u, unsigned still) {
 // Three scenes of 28 s. In each, one step is a 250 ms drag at an even speed and the time until the next; kind -1 only gets to the place.
 // Reported per measured step: flips, steps longer than 12 ms (late) and 20 ms, the longest pause and where.
 struct SceneStep {unsigned ms; int kind; int fromX, fromY, toX, toY;};
-extern "C" volatile uint32_t native_legacy_late[8] __attribute__((weak_import));   // GopFramebuffer: why frames came late
+extern "C" volatile uint32_t native_legacy_late[24] __attribute__((weak_import));   // GopFramebuffer: why frames came late
 static bool simScene(unsigned ms, fts_point &pt) {
-    static uint32_t late0[8];
+    static uint32_t late0[24];
     static const SceneStep left = {800, -1, 9000, 14000, 1800, 14000}, right = {800, -1, 1800, 14000, 9000, 14000};
     static const SceneStep libOut = {1200, 0, 1800, 14000, 9000, 14000}, libIn = {1200, 1, 9000, 14000, 1800, 14000};
     static const SceneStep todayOut = {1200, 2, 9000, 14000, 1800, 14000}, todayIn = {1200, 3, 1800, 14000, 9000, 14000};
@@ -662,10 +662,12 @@ static bool simScene(unsigned ms, fts_point &pt) {
             printf("[fuxi-tsim] scene %u %s: first flip %u ms, %u flips, %u steps, late>12ms %u >20ms %u, longest pause %u ms at %u ms\n",
                    n, names[cur->kind], firstMs, flips - flips0, steps, late, late2, maxGap, maxGapAt);
             if (&native_legacy_late[0]) {
-                uint32_t d[8];
-                for (unsigned i = 0; i < 8; ++i) d[i] = native_legacy_late[i] - late0[i];
+                uint32_t d[24];
+                for (unsigned i = 0; i < 24; ++i) d[i] = native_legacy_late[i] - late0[i];
                 printf("[fuxi-why] %u %s: frames %u late %u = given late %u, given tight %u, gpu %u, panel %u | given->shown avg %u us, fence avg %u us\n",
                        n, names[cur->kind], d[7], d[0], d[1], d[2], d[3], d[4], d[0] ? d[5] / d[0] : 0, d[0] ? d[6] / d[0] : 0);
+                printf("[fuxi-phase] %u %s: handed over by eighth of the period %u %u %u %u %u %u %u %u | refreshes to the panel 0: %u 1: %u 2: %u 3: %u more: %u\n",
+                       n, names[cur->kind], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16], d[17], d[18], d[19], d[20] + d[21] + d[22] + d[23]);
             }
             stallReport(n, maxGapAt, maxGap); ++n;
         }
@@ -676,7 +678,7 @@ static bool simScene(unsigned ms, fts_point &pt) {
         else if (scene == 1) cur = i < 9 ? &right : (i & 1) ? &todayOut : &todayIn;
         else if (i == 0) cur = &left;                                              // back to the first home page
         else cur = (i & 3) == 1 ? &cover : (i & 3) == 2 ? &unlock : (i & 3) == 3 ? &dragL : &dragR;
-        if (&native_legacy_late[0]) for (unsigned i = 0; i < 8; ++i) late0[i] = native_legacy_late[i];
+        if (&native_legacy_late[0]) for (unsigned i = 0; i < 24; ++i) late0[i] = native_legacy_late[i];
         startMs = ms; flips0 = last = flips; lastMs = steps = late = late2 = maxGap = maxGapAt = firstMs = 0;
         gStkApp = (uint8_t)n; gStallN = 0; stallSample(0, flips); gStallN = 0;
     }

@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index f463ade..c33fb56 100644
+index f463ade..9584d66 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -458,6 +458,12 @@ IOReturn nativeSendAsyncResult(io_user_reference_t *reference,IOReturn result,io
@@ -9,13 +9,13 @@ index f463ade..c33fb56 100644
 +// fuxi 12-16: why a frame came to the panel later than one refresh after the one before it. [0] such frames, [1] handed over after the
 +// refresh it should have made, [2] handed over in the half interval before it, [3] handed over in time but the GPU was not done,
 +// [4] flipped in time but not taken by the panel, [5] sum of hand-over to panel (us), [6] sum of fence waits (us), [7] all frames.
-+extern "C" {volatile uint32_t native_legacy_late[8];}
++extern "C" {volatile uint32_t native_legacy_late[24];}
 +// The board's tear-effect time for a frame seen on the panel at `seen` (the same value when there is none).
 +extern "C" uint64_t fuxi_te_time(uint64_t seen,uint64_t interval) __attribute__((weak_import));
  // The panel's latch is seen by polling, so always late by up to a few hundred us; the render server drops a time that is more than
  // 1/16 interval off. The clock follows the earliest sightings and learns the panel's real period.
  struct NativeLatchClock {
-@@ -1252,6 +1258,23 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1252,6 +1258,31 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
              break;
          }
      }
@@ -25,7 +25,15 @@ index f463ade..c33fb56 100644
 +        const uint64_t before=previous;previous=shown;
 +        native_legacy_late[7]=native_legacy_late[7]+1;
 +        if(!before || shown<=before)return;
-+        const uint64_t gap=shown-before;
++        const uint64_t gap=shown-before,givenAt=validatedMachAt(request);
++        // [8..15] when in the refresh period each frame was handed over, in eighths from the refresh on; [16..23] the refreshes between
++        // the hand-over and the frame on the panel (0 = under one), the cushion that a slow frame can use up.
++        if(givenAt && shown>givenAt) {
++            const uint64_t ago=shown-givenAt,phase=vsyncInterval-1-(ago%vsyncInterval);
++            const unsigned eighth=unsigned(phase*8/vsyncInterval),whole=unsigned(ago/vsyncInterval);
++            native_legacy_late[8+(eighth&7)]=native_legacy_late[8+(eighth&7)]+1;
++            native_legacy_late[16+(whole<7?whole:7)]=native_legacy_late[16+(whole<7?whole:7)]+1;
++        }
 +        if(gap<vsyncInterval+vsyncInterval/2 || gap>vsyncInterval*12)return;
 +        const uint64_t due=before+vsyncInterval,given=validatedMachAt(request);
 +        native_legacy_late[0]=native_legacy_late[0]+1;
@@ -39,7 +47,7 @@ index f463ade..c33fb56 100644
      static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
      void latchTick() {
          if(!latchRequest)return;
-@@ -1371,9 +1394,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1371,9 +1402,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          const int prevShown=shownSlot;
          shownSlot=pendingSlot;pendingSlot=-1;
          stat(10);note(5,shownSlot,latchRequest);
