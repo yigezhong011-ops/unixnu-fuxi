@@ -413,6 +413,50 @@ static void report(const Session &s) {
            native_touch_rows[0], native_touch_rows[1], native_touch_rows[2], native_touch_rows[3]);
 }
 
+// fuxi 12-16 (user: the screen must follow the finger): the runtime touch commands of Xiaomi's fts_spi driver
+// (xiaomi-8550-kernel/vendor_qcom_opensource_touch-drivers fts_spi/fts.c). touch-rate=1: fts_set_report_rate, C0 20 01.
+// touch-follow=1..5: fts_update_touchmode_data, C0 17 <game> <active> <tap> <stability> <follow x3> <aim>, with the driver's own
+// defaults and touch-follow-performance of fuxi-sm8550.dtsi (level 3 is the default there); C0 13 reads 8 bytes back.
+// Both are off by default and last until the controller is reset; nothing is written to its flash.
+static void touchTune(Session &s) {
+    unsigned rate = 0, follow = 0;
+    PE_parse_boot_argn("touch-rate", &rate, sizeof rate);
+    PE_parse_boot_argn("touch-follow", &follow, sizeof follow);
+    fts_chip &c = s.chip;
+    if (rate == 1) {
+        memset(c.tx, 0, 8); c.tx[0] = 0xC0; c.tx[1] = 0x20; c.tx[2] = 0x01;
+        const int rc = c.bus->xfer(c.bus->ctx, c.tx, c.rx, 3);
+        printf("[fuxi-touch] high report rate requested rc=%d\n", rc);
+    }
+    if (follow >= 1 && follow <= 5) {
+        const uint8_t cmd[10] = {0xC0, 0x17, 0x01, 0x00, 0x78, 0x0F, (uint8_t)(12 - 2 * follow), 0x0F, 0x01, 0x06};
+        memcpy(c.tx, cmd, sizeof cmd);
+        const int rc = c.bus->xfer(c.bus->ctx, c.tx, c.rx, sizeof cmd);
+        IOSleep(20);
+        memset(c.tx, 0, 16); c.tx[0] = 0xC0; c.tx[1] = 0x13;
+        const int rd = c.bus->xfer(c.bus->ctx, c.tx, c.rx, 2 + FTS_DUMMY_BYTES + 8);
+        const uint8_t *v = c.rx + 2 + FTS_DUMMY_BYTES;
+        printf("[fuxi-touch] follow level %u rc=%d read rc=%d %02x %02x %02x %02x %02x %02x %02x %02x\n", follow, rc, rd,
+               v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    }
+}
+// One line per real stroke: how often the panel reported while a finger moved.
+static void strokeStat(unsigned contacts, unsigned before) {
+    static uint64_t first, last, longest; static unsigned reports, lines;
+    const uint64_t now = mach_absolute_time();
+    if (contacts && !before) {first = last = now; longest = 0; reports = 0; return;}
+    if (!before) return;
+    if (now - last > longest) longest = now - last;
+    last = now; ++reports;
+    if (contacts) return;
+    uint64_t ns = 0, gap = 0;
+    absolutetime_to_nanoseconds(now - first, &ns); absolutetime_to_nanoseconds(longest, &gap);
+    if (ns >= 100000000ull && lines < 200) {
+        ++lines;
+        printf("[fuxi-touch] stroke %llu ms, %u reports, %llu Hz, longest gap %llu us\n", (unsigned long long)(ns / 1000000ull), reports,
+               (unsigned long long)(reports * 1000000000ull / ns), (unsigned long long)(gap / 1000ull));
+    }
+}
 static bool drain(Session &s) {
     for (unsigned round = 0; round < 8; ++round) {
         unsigned count = 0;
@@ -431,6 +475,7 @@ static bool drain(Session &s) {
             if (n) {native_touch_last_x = pts[0].x; native_touch_last_y = pts[0].y;}
             native_touch_frames = native_touch_frames + 1;
             publish(s, n, pts);
+            strokeStat(n, prevContacts);
             if ((n != prevContacts) && (s.loggedEvents < 16 || (n >= 2 && s.loggedEvents < 32))) {
                 ++s.loggedEvents;
                 printf("[fuxi-touch] contact n=%u id0=%d raw=(%d,%d) px=(%d,%d) hid=%u irq=%u multi=%u/%u/%u edge=%u/%u/%u\n",
@@ -446,6 +491,7 @@ static bool drain(Session &s) {
             s.core.reset_needed = 0;
             s.resetRc = fts_reset(&s.chip);
             s.senseRc = fts_start_sensing(&s.chip);
+            if (!s.senseRc) touchTune(s);
         }
         if (!lineLow(s)) return true;
     }
@@ -731,6 +777,7 @@ static void touchThread(void *, wait_result_t) {
         mark(*s, 9);
         s->senseRc = fts_start_sensing(&s->chip);
         if (s->senseRc) {fail(9, s->senseRc); break;}
+        touchTune(*s);
         native_touch_stage_done = 4;
         mark(*s, 10);
         unsigned pollOnly = 0;
