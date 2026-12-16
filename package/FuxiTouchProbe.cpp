@@ -513,6 +513,7 @@ static bool drain(Session &s) {
 static unsigned gSimStartS;
 static bool gSimApps;
 static bool gSimPull;    // claude 12-16: fuxi-tsim >= 3000: unlock, then pull the lock screen down and push it up again every 3 s
+static bool gSimScene;   // claude 12-16: fuxi-tsim >= 4000: App Library, Today view, and a drag right after unlocking (simScene)
 static bool gSimStore;   // claude 12-13: fuxi-tsim >= 2000: unlock, open App Store once and leave it open
 // claude 12-11: per-tap samples of SpringBoard/backboardd and the GPU while an app opens (BootProcessProbe.c fuxi_tsim_probe).
 extern "C" {
@@ -620,6 +621,55 @@ static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
 extern "C" volatile uint32_t native_legacy_direct[14];   // LegacyDisplayProbe: [0] is the display flip count
 static uint64_t gSimBaseAbs;   // the touch loop's start: the arch counter keeps running from power-on (fastboot time included)
 extern "C" bool fuxi_buttons_click_power(void);   // FuxiButtonProbe: one 80 ms power press through the HID sink
+// claude 12-16 (user: the App Library, the page left of the home screen, and dragging the home screen right after an unlock drop frames).
+// Three scenes of 28 s. In each, one step is a 250 ms drag at an even speed and the time until the next; kind -1 only gets to the place.
+// Reported per measured step: flips, steps longer than 12 ms (late) and 20 ms, the longest pause and where.
+struct SceneStep {unsigned ms; int kind; int fromX, fromY, toX, toY;};
+static bool simScene(unsigned ms, fts_point &pt) {
+    static const SceneStep left = {800, -1, 9000, 14000, 1800, 14000}, right = {800, -1, 1800, 14000, 9000, 14000};
+    static const SceneStep libOut = {1200, 0, 1800, 14000, 9000, 14000}, libIn = {1200, 1, 9000, 14000, 1800, 14000};
+    static const SceneStep todayOut = {1200, 2, 9000, 14000, 1800, 14000}, todayIn = {1200, 3, 1800, 14000, 9000, 14000};
+    static const SceneStep cover = {1300, 4, 3000, 100, 3000, 22100}, unlock = {350, 5, 5400, 23800, 5400, 12800};
+    static const SceneStep dragL = {700, 6, 9000, 14000, 1800, 14000}, dragR = {900, 7, 1800, 14000, 9000, 14000};
+    static const char *const names[] = {"library-out", "library-in", "today-out", "today-in", "cover-down", "unlock", "drag-after-unlock", "drag-back"};
+    static unsigned n, startMs, flips0, last, lastMs, steps, late, late2, maxGap, maxGapAt, firstMs;
+    static const SceneStep *cur;
+    const unsigned scene = ms / 28000, at = ms % 28000, flips = native_legacy_direct[0];
+    static unsigned curScene = ~0u, idx;
+    if (scene > 2) return false;
+    if (!cur || scene != curScene || ms - startMs >= cur->ms) {
+        if (cur && cur->kind >= 0 && scene == curScene) {
+            printf("[fuxi-tsim] scene %u %s: first flip %u ms, %u flips, %u steps, late>12ms %u >20ms %u, longest pause %u ms at %u ms\n",
+                   n, names[cur->kind], firstMs, flips - flips0, steps, late, late2, maxGap, maxGapAt);
+            stallReport(n, maxGapAt, maxGap); ++n;
+        }
+        if (scene != curScene) {curScene = scene; idx = 0;}
+        if (at > 26000) {cur = nullptr; return false;}   // a pause between the scenes
+        const unsigned i = idx++;
+        if (scene == 0) cur = i < 6 ? &left : (i & 1) ? &libIn : &libOut;          // six pages at most, then the App Library
+        else if (scene == 1) cur = i < 9 ? &right : (i & 1) ? &todayOut : &todayIn;
+        else if (i == 0) cur = &left;                                              // back to the first home page
+        else cur = (i & 3) == 1 ? &cover : (i & 3) == 2 ? &unlock : (i & 3) == 3 ? &dragL : &dragR;
+        startMs = ms; flips0 = last = flips; lastMs = steps = late = late2 = maxGap = maxGapAt = firstMs = 0;
+        gStkApp = (uint8_t)n; gStallN = 0; stallSample(0, flips); gStallN = 0;
+    }
+    const unsigned u = ms - startMs;
+    if (cur->kind >= 0 && gStallN < kStallSamples && u >= (gStallN + 1) * kStallStepMs) stallSample(u, flips);
+    if (flips != last) {
+        last = flips; ++steps;
+        if (!firstMs) firstMs = u ? u : 1;
+        else {
+            const unsigned gap = u - lastMs;
+            if (gap < 100) {late += gap > 12; late2 += gap > 20;}   // longer: the animation had ended, or a stall (longest pause)
+            if (gap > maxGap) {maxGap = gap; maxGapAt = lastMs;}
+        }
+        lastMs = u;
+    }
+    if (u >= 250) return false;
+    pt.x = cur->fromX + (cur->toX - cur->fromX) * (int)u / 250;
+    pt.y = cur->fromY + (cur->toY - cur->fromY) * (int)u / 250;
+    return true;
+}
 static bool simTick(Session &s) {
     if (!gSimStartS) return false;
     uint64_t nowNs = 0;
@@ -631,7 +681,7 @@ static bool simTick(Session &s) {
     static bool down;
     if (state == 2) return false;
     if (state == 0) {state = 1; printf("[fuxi-tsim] start at %u s: 2 unlock swipes, then %s for 90 s\n", gSimStartS,
-                                       gSimPull ? "lock screen pulls" : gSimStore ? "App Store tap" : gSimApps ? "dock app open/close" : "page swipes");}
+                                       gSimScene ? "App Library, Today, unlock and drag" : gSimPull ? "lock screen pulls" : gSimStore ? "App Store tap" : gSimApps ? "dock app open/close" : "page swipes");}
     fts_point pt = {};
     bool touch = false;
     if (ms >= (gSimApps ? 150000u : 90000u)) {   // 12-12: app mode 150 s
@@ -660,6 +710,8 @@ static bool simTick(Session &s) {
     if (ms < 2000) {   // unlock: bottom edge up to mid screen in 250 ms, at 0 and at 1 s
         const unsigned t = ms % 1000;
         if (t < 250) {touch = true; pt.x = 5400; pt.y = 23800 - (int)(t * 11000 / 250);}
+    } else if (gSimScene) {
+        touch = simScene((unsigned)ms - 2000, pt);
     } else if (gSimPull) {
         // claude 12-16 (user: pulling the lock screen down stutters): every 3 s an even 500 ms drag from the top edge to the bottom,
         // and at 1500 ms the same drag back up. Reports on even deadlines, so unevenness seen here does not come from the panel. For each
@@ -825,7 +877,8 @@ static void touchThread(void *, wait_result_t) {
         uint32_t seen = gTouchIrqEvents;
         unsigned tick = 0;
         PE_parse_boot_argn("fuxi-tsim", &gSimStartS, sizeof gSimStartS);
-        if (gSimStartS >= 3000) {gSimPull = true; gSimStartS -= 3000;}
+        if (gSimStartS >= 4000) {gSimScene = true; gSimStartS -= 4000;}
+        else if (gSimStartS >= 3000) {gSimPull = true; gSimStartS -= 3000;}
         else if (gSimStartS >= 2000) {gSimStore = true; gSimStartS -= 2000;}
         else if (gSimStartS >= 1000) {gSimApps = true; gSimStartS -= 1000;}
         gSimBaseAbs = mach_absolute_time();
