@@ -1,330 +1,298 @@
+// fuxi 12-16: taken as it is from Mrioosts/UniXNU-fuxi package/FuxiHapticsProbe.cpp in place of our own driver, whose 1200 mV taps were not felt.
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Xiaomi 13 (fuxi, SM8550) PM8550B SPMI HV-Haptics driver (qcom,hv-haptics@f000, SID 7, 0xf000 CFG / 0xf100 PATTERN).
-// Hardware parameters from fuxi-sm8550.dtsi: T_LRA = 5882 us (175 Hz), vmax = 1200 mV.
+// Xiaomi 13 (fuxi, SM8550) PM8550B High-Voltage Haptics (qcom,hv-haptics / HAP525_HV) kernel driver.
+// Drives the LRA over SM8550 SPMI PMIC Arbiter v7 (spmi@c400000, EE 0, SID 7: PPID 0x7f0 CFG, 0x7f1 PTN, 0x7f2 HBOOST).
+// Default boot-arg: haptics=1 (probe + init ready for iOS CoreHaptics/Actuator, silent at boot; haptics=0 disables, haptics=2 runs boot confirmation taps).
+// Exposes lock-serialized async kernel API fuxi_haptics_tap() / fuxi_haptics_pulse() backed by one event-driven worker thread (0% idle CPU).
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
-#include <kern/thread.h>
 #include <kern/clock.h>
+#include <kern/thread.h>
 #include <pexpert/pexpert.h>
 
+extern "C" {
+#include "BootResetCore.h"
+#include "FuxiHapticsCore.h"
+}
+
+// [0] stage (0 off, 1 mapped, 2 apids found, 3 hw ready, negative error step),
+// [1] cfg APID, [2] ptn APID, [3] hbst APID, [4] cfg_rev2 << 8 | ptn_rev2,
+// [5] is_hv | clamp_5v << 1 | fault << 8, [6] taps_ok, [7] pulses_ok, [8] errors, [9] last_rc
+extern "C" { volatile int32_t native_haptics_stats[10]; }
+
 namespace {
-constexpr uint64_t kSpmiCore = 0x0c400000ULL;
-constexpr uint64_t kSpmiCnfg = 0x0c42d000ULL;
-constexpr uint64_t kSpmiObs  = 0x0c440000ULL;
-constexpr uint64_t kSpmiChn  = 0x0c500000ULL;
+constexpr uint64_t kCore = 0xc400000, kObsrvr = 0xc440000, kChnls = 0xc500000, kCnfg = 0xc42d000;
 
-constexpr uint16_t kSidCfg  = 0x7f0u;  // PM8550B SID 7, HAPTICS_CFG (0xf000)
-constexpr uint16_t kSidPtn  = 0x7f1u;  // PM8550B SID 7, HAPTICS_PATTERN (0xf100)
-constexpr uint16_t kSidHbst = 0x7f2u;  // PM8550B SID 7, HAP_BOOST (0xf200)
-constexpr uint16_t kSidSdam = 0x09du;  // PMK8550 SID 0, hap_cfg_sdam (0x9d00, PBS hBoost control)
-
-// PMK8550 hap_cfg_sdam PBS registers (0x9d00)
-constexpr uint8_t kPbsArgReg     = 0x42;
-constexpr uint8_t kPbsTrigSetReg = 0xe5;
-constexpr uint8_t kHapVregOnVal  = 0x01;
-constexpr uint8_t kHapVregOffVal = 0x02;
-
-// HAP_BOOST registers (0xf200)
-constexpr uint8_t kHapHbstRev1         = 0x00;
-constexpr uint8_t kHapHbstStatus4      = 0x0b;
-constexpr uint8_t kHapHbstHwCtrlFollow = 0x41;
-constexpr uint8_t kHapHbstVregEn       = 0x46;
-
-// HAPTICS_CFG registers (0xf000)
-constexpr uint8_t kHapCfgRev1        = 0x00;
-constexpr uint8_t kHapCfgHpwrIntf    = 0x0b;
-constexpr uint8_t kHapCfgFaultSts    = 0x0c;
-constexpr uint8_t kHapCfgHwConfig    = 0x0d;
-constexpr uint8_t kHapCfgEnCtl       = 0x46;
-constexpr uint8_t kHapCfgVmax        = 0x48;
-constexpr uint8_t kHapCfgDrvWfSel    = 0x49;
-constexpr uint8_t kHapCfgSpmiPlay    = 0x4c;
-constexpr uint8_t kHapCfgBrakeMode   = 0x50;
-constexpr uint8_t kHapCfgTlraOlHigh  = 0x5c;
-constexpr uint8_t kHapCfgTlraOlLow   = 0x5d;
-constexpr uint8_t kHapCfgFaultClr    = 0x66;
-constexpr uint8_t kHapCfgVsetCfg     = 0x68;
-
-// HAPTICS_PATTERN registers (0xf100)
-constexpr uint8_t kHapPtnDirectPlay  = 0x26;
-
-// fuxi-sm8550.dtsi LRA parameters
-constexpr uint32_t kFuxiTlraUs = 5882u;
-constexpr uint32_t kFuxiVmaxMv = 1200u;
-
-struct Region {
-    IOMemoryMap *map = nullptr;
-    volatile uint32_t *va = nullptr;
+struct Window { IOMemoryMap *map; volatile uint32_t *va; };
+struct Request {
+    uint8_t pending;
+    uint8_t is_tap;
+    uint8_t stream_pending;
+    uint8_t stream_amp;
+    uint8_t stop_req;
+    uint32_t stream_dur_ms;
+    uint32_t strength_milli;
+    uint32_t duration_ms;
 };
 
-bool mapRegion(Region &r, uint64_t pa, uint64_t bytes) {
-    IODeviceMemory *d = IODeviceMemory::withRange(pa, bytes);
-    r.map = d ? d->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-    OSSafeReleaseNULL(d);
-    r.va = r.map ? reinterpret_cast<volatile uint32_t *>(r.map->getVirtualAddress()) : nullptr;
-    return r.va != nullptr;
+Window gCore, gCnfg, gObs, gChn;
+br_arbiter gArb;
+uint32_t gApids;
+int gApid[3] = {-1, -1, -1};
+int gOwner[3] = {-1, -1, -1};
+fuxi_hap_dev_t gDev;
+IOLock *gLock;
+Request gReq;
+uint64_t gStopDeadline;
+int gMode = 1;
+
+bool mapWindow(Window &w, uint64_t base, uint64_t size) {
+    IODeviceMemory *mem = IODeviceMemory::withRange(base, size);
+    w.map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (mem) mem->release();
+    w.va = w.map ? reinterpret_cast<volatile uint32_t *>(w.map->getVirtualAddress()) : nullptr;
+    return w.va != nullptr;
 }
 
-inline void barrier() { __asm__ volatile("dsb sy" ::: "memory"); }
-inline uint32_t spmiCmd(uint8_t op, uint8_t addr) { return (uint32_t)op << 27 | (uint32_t)addr << 4; }
-
-bool spmiWait(volatile uint32_t *ch) {
-    for (unsigned i = 0; i < 100; ++i) {
-        const uint32_t status = ch[2];
-        if (status) return status == 1;
-        IODelay(10);
-    }
-    return false;
-}
-
-Region gObs, gChn;
-int gApidCfg = -1, gApidPtn = -1, gApidHbst = -1, gApidSdam = -1;
-bool gReady = false;
-bool gPlaying = false;
-uint32_t gCurAmp = 0;
-uint64_t gStopDeadline = 0;
-IOLock *gLock = nullptr;
-
-bool spmiRead(int apid, uint8_t addr, uint8_t *out) {
-    if (apid < 0 || !gObs.va) return false;
-    volatile uint32_t *ch = gObs.va + (0x20u * (uint32_t)apid) / 4;
-    ch[0] = spmiCmd(1, addr);
-    if (!spmiWait(ch)) return false;
-    *out = (uint8_t)ch[6];
-    return true;
-}
-
-bool spmiWrite(int apid, uint8_t addr, uint8_t value) {
-    if (apid < 0 || !gChn.va) return false;
-    volatile uint32_t *ch = gChn.va + (0x1000u * (uint32_t)apid) / 4;
-    ch[4] = value;
-    barrier();
-    ch[0] = spmiCmd(0, addr);
-    return spmiWait(ch);
-}
-
-bool gBoostOn;
-
-void hwStopLocked() {
-    if (!gReady) return;
-    (void)spmiWrite(gApidCfg, kHapCfgSpmiPlay, 0x00);
-    gPlaying = false;
-    gCurAmp = 0;
-    gStopDeadline = 0;
-}
-
-void hwPlayLocked(uint32_t amp, uint32_t duration_ms) {
-    if (!gReady) return;
-    if (amp == 0) {
-        hwStopLocked();
-        return;
-    }
-    if (amp > 0x7fu) amp = 0x7fu;  // 2's complement positive max for WF_SINE
-    if (duration_ms < 10) duration_ms = 10;
-    if (duration_ms > 250) duration_ms = 250;
-
-    if (!gPlaying) {
-        (void)spmiWrite(gApidCfg, kHapCfgFaultClr, 0x07);
-        // claude 12-08 (crisp): hBoost is never switched off by this driver (qcom-hv-haptics keeps it on for 2 s after a stop,
-        // BOOST_VREG_OFF_DELAY_SECONDS). The PBS "on" request is still sent on every start (two SPMI writes, in case the PMIC
-        // dropped it), but the 2 ms wait for the rail only before the first play, not on every tap.
-        if (gApidSdam >= 0) {
-            (void)spmiWrite(gApidSdam, kPbsArgReg, kHapVregOnVal);
-            (void)spmiWrite(gApidSdam, kPbsTrigSetReg, 0x01);
-            if (!gBoostOn) IODelay(2000);
-            gBoostOn = true;
-        } else if (gApidHbst >= 0) {
-            (void)spmiWrite(gApidHbst, kHapHbstVregEn, 0x80);
+int findPpid(uint32_t ppid, int *owner_out) {
+    int best = -1, best_owner = -1;
+    for (uint32_t i = 0; i < gApids; ++i) {
+        const uint32_t map = gCore.va[(BR_APID_MAP + 4u * i) / 4u];
+        if (!map || ((map >> 8) & 0xfffu) != ppid) continue;
+        const int owner = static_cast<int>(gCnfg.va[(BR_CNFG_OWNER + 4u * i) / 4u] & 7u);
+        if (best < 0 || owner == gArb.ee) {
+            best = static_cast<int>(i);
+            best_owner = owner;
         }
-        (void)spmiWrite(gApidCfg, kHapCfgEnCtl, 0x80);
     }
-    if (amp != gCurAmp || !gPlaying) {
-        (void)spmiWrite(gApidPtn, kHapPtnDirectPlay, (uint8_t)amp);
-        gCurAmp = amp;
-    }
-    if (!gPlaying) {
-        // PLAY_EN (bit 7) | DIRECT_PLAY (src = 1)
-        (void)spmiWrite(gApidCfg, kHapCfgSpmiPlay, 0x81);
-        gPlaying = true;
-    }
-    clock_interval_to_deadline(duration_ms, kMillisecondScale, &gStopDeadline);
+    if (owner_out) *owner_out = best_owner;
+    return best;
 }
 
-void watchdogThread(void *, wait_result_t) {
+int spmiRead8(void *, fuxi_hap_block_t blk, uint8_t reg, uint8_t *val) {
+    const unsigned idx = static_cast<unsigned>(blk);
+    if (idx >= 3u || gApid[idx] < 0) return -19;
+    return br_read8(gObs.va, &gArb, gApid[idx], reg, val);
+}
+
+int spmiWrite8(void *, fuxi_hap_block_t blk, uint8_t reg, uint8_t val) {
+    const unsigned idx = static_cast<unsigned>(blk);
+    if (idx >= 3u || gApid[idx] < 0 || gOwner[idx] != gArb.ee) return -13;
+    return br_write8(gChn.va, gApid[idx], reg, val);
+}
+
+void spmiSleepUs(void *, uint32_t us) {
+    if (us >= 2000u) IOSleep((us + 999u) / 1000u);
+    else IODelay(us);
+}
+
+void syncStats(int last_rc) {
+    native_haptics_stats[4] = (static_cast<int32_t>(gDev.cfg_rev2) << 8) | gDev.ptn_rev2;
+    native_haptics_stats[5] = static_cast<int32_t>(gDev.is_hv | (gDev.clamp_5v << 1) | (static_cast<uint32_t>(gDev.last_fault) << 8));
+    native_haptics_stats[6] = static_cast<int32_t>(gDev.taps_ok);
+    native_haptics_stats[7] = static_cast<int32_t>(gDev.pulses_ok);
+    native_haptics_stats[8] = static_cast<int32_t>(gDev.errors);
+    native_haptics_stats[9] = last_rc;
+}
+
+void fail(int step, int rc) {
+    native_haptics_stats[9] = rc;
+    native_haptics_stats[0] = -step;
+    printf("[fuxi-haptics] init failed step=%d rc=%d apid=(%d/%d,%d/%d,%d/%d) rev=(%#x,%#x)\n",
+           step, rc, gApid[0], gOwner[0], gApid[1], gOwner[1], gApid[2], gOwner[2],
+           gDev.cfg_rev2, gDev.ptn_rev2);
+}
+
+void workerThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "fuxi-haptics");
+    // Wait until ADSP/display/PMIC rails settle and user is watching the boot (~18 s).
+    IOSleep(18000);
+
+    gArb.ee = 0;
+    if (!mapWindow(gCore, kCore, 0x3000) || !mapWindow(gCnfg, kCnfg, 0x4000)) { fail(1, -12); return; }
+    gArb.core = gCore.va; gArb.cnfg = gCnfg.va;
+    const uint32_t version = gCore.va[0];
+    gApids = gCore.va[BR_FEATURES / 4u] & BR_FEATURES_APIDS_MASK;
+    if (version < BR_VERSION_V7_MIN || version >= BR_VERSION_V8_MIN || !gApids || gApids > 1024u) {
+        fail(2, static_cast<int>(version)); return;
+    }
+    if (!mapWindow(gObs, kObsrvr, ((uint64_t)BR_OBS_APID_STRIDE * gApids + 0xfffu) & ~0xfffu) ||
+        !mapWindow(gChn, kChnls, (uint64_t)BR_CHNL_APID_STRIDE * gApids)) {
+        fail(3, -12); return;
+    }
+    native_haptics_stats[0] = 1;
+
+    gApid[FUXI_HAP_BLK_CFG] = findPpid(FUXI_HAP_PPID_CFG, &gOwner[FUXI_HAP_BLK_CFG]);
+    gApid[FUXI_HAP_BLK_PTN] = findPpid(FUXI_HAP_PPID_PTN, &gOwner[FUXI_HAP_BLK_PTN]);
+    gApid[FUXI_HAP_BLK_HBST] = findPpid(FUXI_HAP_PPID_HBST, &gOwner[FUXI_HAP_BLK_HBST]);
+    native_haptics_stats[1] = gApid[0];
+    native_haptics_stats[2] = gApid[1];
+    native_haptics_stats[3] = gApid[2];
+    if (gApid[0] < 0 || gApid[1] < 0 || gOwner[0] != 0 || gOwner[1] != 0) { fail(4, -13); return; }
+    native_haptics_stats[0] = 2;
+
+    gDev = {};
+    gDev.bus.read8 = spmiRead8;
+    gDev.bus.write8 = spmiWrite8;
+    gDev.bus.sleep_us = spmiSleepUs;
+    gDev.has_hbst = (gApid[2] >= 0) ? 1u : 0u;
+
+    int rc = fuxi_hap_probe_and_init(&gDev);
+    syncStats(rc);
+    if (rc) { fail(5, rc); return; }
+
+    native_haptics_stats[0] = 3;
+    printf("[fuxi-haptics] PM8550B HAP525_HV ready: apid=(%d,%d,%d) rev=(%u.%u,ptn=%u,hbst=%#x) hv=%u clamp5v=%u fault=%#x\n",
+           gApid[0], gApid[1], gApid[2], gDev.cfg_rev2, gDev.cfg_rev1, gDev.ptn_rev2,
+           gDev.hbst_rev, gDev.is_hv, gDev.clamp_5v, gDev.last_fault);
+
+    // Optional boot confirmation test (haptics=2 only; default haptics=1 stays silent before the Apple logo).
+    if (gMode >= 2) {
+        fuxi_hap_diag_t pre = {}, mid = {};
+        fuxi_hap_read_diag(&gDev, &pre);
+        const int rc_dir = fuxi_hap_play_direct_diag(&gDev, 1000u, 80u, &mid);
+        syncStats(rc_dir);
+        int rc_tap = 0;
+        if (rc_dir == 0) {
+            IOSleep(200);
+            rc_tap = fuxi_hap_play_tap(&gDev, 1000u);
+            syncStats(rc_tap);
+        }
+        printf("[fuxi-haptics] boot test rc=%d/%d hpwr=%#x->%#x hbst=(fol=%#x en=%#x st4=%#x) cfg=(en=%#x play=%#x vmax=%#x wf=%#x amp=%#x) fault=%#x\n",
+               rc_dir, rc_tap, pre.hpwr_intf, mid.hpwr_intf,
+               mid.hbst_follow, mid.hbst_vreg_en, mid.hbst_status4,
+               mid.en_ctl, mid.spmi_play, mid.vmax, mid.drv_wf, mid.ptn_direct,
+               gDev.last_fault);
+        printf("[fuxi-haptics] coil audit imp=%u(%umOhm) mod_src=%#x prio=%#x swr=%#x hpwr_ctl=%#x vset=%#x hdrm=%#x duty=%#x\n",
+               mid.lra_imp, (unsigned)mid.lra_imp * 250u, mid.mod_src,
+               mid.trig_prio, mid.swr_acc, mid.hpwr_ctl, mid.vset_cfg, mid.vmax_hdrm, mid.drv_duty);
+    }
+
+    // Event-driven request + deadline-watchdog loop (zero polling when idle).
     IOLockLock(gLock);
     for (;;) {
-        if (!gPlaying || gStopDeadline == 0) {
-            IOLockSleep(gLock, &gStopDeadline, THREAD_UNINT);
+        if (gReq.stream_pending) {
+            const uint8_t amp = gReq.stream_amp;
+            const uint32_t dur_ms = gReq.stream_dur_ms;
+            gReq.stream_pending = 0;
+            gReq.stop_req = 0;
+            clock_interval_to_deadline(dur_ms, kMillisecondScale, &gStopDeadline);
+            IOLockUnlock(gLock);
+            rc = fuxi_hap_stream_start_or_update(&gDev, amp);
+            syncStats(rc);
+            IOLockLock(gLock);
             continue;
         }
-        const uint64_t now = mach_absolute_time();
-        if (now >= gStopDeadline) {
-            hwStopLocked();
+        if (gReq.stop_req) {
+            gReq.stop_req = 0;
+            gStopDeadline = 0;
+            IOLockUnlock(gLock);
+            rc = fuxi_hap_stream_stop(&gDev);
+            syncStats(rc);
+            IOLockLock(gLock);
             continue;
         }
-        IOLockSleepDeadline(gLock, &gStopDeadline, gStopDeadline, THREAD_UNINT);
+        if (gReq.pending) {
+            const Request r = gReq;
+            gReq.pending = 0;
+            gStopDeadline = 0;
+            IOLockUnlock(gLock);
+            if (gDev.streaming) (void)fuxi_hap_stream_stop(&gDev);
+            rc = r.is_tap ? fuxi_hap_play_tap(&gDev, r.strength_milli)
+                          : fuxi_hap_play_direct(&gDev, r.strength_milli, r.duration_ms);
+            syncStats(rc);
+            IOLockLock(gLock);
+            continue;
+        }
+        if (gDev.streaming && gStopDeadline != 0) {
+            const uint64_t now = mach_absolute_time();
+            if (now >= gStopDeadline) {
+                gStopDeadline = 0;
+                IOLockUnlock(gLock);
+                rc = fuxi_hap_stream_stop(&gDev);
+                syncStats(rc);
+                IOLockLock(gLock);
+                continue;
+            }
+            IOLockSleepDeadline(gLock, &gStopDeadline, gStopDeadline, THREAD_UNINT);
+            continue;
+        }
+        IOLockSleep(gLock, &gStopDeadline, THREAD_UNINT);
     }
 }
+} // namespace
 
-bool initHardware() {
-    Region core = {}, cnfg = {};
-    if (!mapRegion(core, kSpmiCore, 0x3000) || !mapRegion(cnfg, kSpmiCnfg, 0x2000)) {
-        IOLog("[fuxi-haptics] spmi core/cnfg map failed\n");
-        if (core.map) core.map->release();
-        if (cnfg.map) cnfg.map->release();
-        return false;
+extern "C" void fuxi_haptics_probe(void) {
+    static bool started = false;
+    if (started) return;
+    int mode = 1;
+    PE_parse_boot_argn("haptics", &mode, sizeof(mode));
+    if (mode <= 0) {
+        native_haptics_stats[0] = 0;
+        return;
     }
-    const uint32_t count = core.va[0x4 / 4] & 0x7ffu;
-    int cfgApid = -1, ptnApid = -1, hbstApid = -1, sdamApid = -1;
-    for (uint32_t i = 0; i < count && i < 1024; ++i) {
-        const uint32_t map = core.va[(0x2000 + 4 * i) / 4];
-        const uint16_t ppid = (uint16_t)((map >> 8) & 0xfffu);
-        const int owner = (int)(cnfg.va[i] & 7u);
-        if (ppid == kSidCfg && (cfgApid < 0 || owner == 0)) cfgApid = (int)i;
-        if (ppid == kSidPtn && (ptnApid < 0 || owner == 0)) ptnApid = (int)i;
-        if (ppid == kSidHbst && (hbstApid < 0 || owner == 0)) hbstApid = (int)i;
-        if (ppid == kSidSdam && (sdamApid < 0 || owner == 0)) sdamApid = (int)i;
-    }
-    core.map->release();
-    cnfg.map->release();
-
-    if (cfgApid < 0 || ptnApid < 0) {
-        IOLog("[fuxi-haptics] apid missing cfg=%d ptn=%d hbst=%d sdam=%d count=%u\n", cfgApid, ptnApid, hbstApid, sdamApid, count);
-        return false;
-    }
-    int hi = cfgApid > ptnApid ? cfgApid : ptnApid;
-    if (hbstApid > hi) hi = hbstApid;
-    if (sdamApid > hi) hi = sdamApid;
-    const uint32_t maxApid = (uint32_t)hi;
-    if (!mapRegion(gObs, kSpmiObs, 0x20ull * (maxApid + 1)) ||
-        !mapRegion(gChn, kSpmiChn, 0x1000ull * (maxApid + 1))) {
-        IOLog("[fuxi-haptics] spmi obs/chn map failed maxApid=%u\n", maxApid);
-        return false;
-    }
-    gApidCfg = cfgApid;
-    gApidPtn = ptnApid;
-    gApidHbst = hbstApid;
-    gApidSdam = sdamApid;
-
-    uint8_t rev1 = 0, hwCfg = 0, fault = 0, hpwr = 0;
-    uint8_t hRev = 0, hFol = 0, hEn = 0, hSt4 = 0;
-    (void)spmiRead(gApidCfg, kHapCfgRev1, &rev1);
-    (void)spmiRead(gApidCfg, kHapCfgHwConfig, &hwCfg);
-    (void)spmiRead(gApidCfg, kHapCfgFaultSts, &fault);
-    (void)spmiRead(gApidCfg, kHapCfgHpwrIntf, &hpwr);
-    if (gApidHbst >= 0) {
-        (void)spmiRead(gApidHbst, kHapHbstRev1, &hRev);
-        (void)spmiRead(gApidHbst, kHapHbstHwCtrlFollow, &hFol);
-        (void)spmiRead(gApidHbst, kHapHbstVregEn, &hEn);
-        (void)spmiRead(gApidHbst, kHapHbstStatus4, &hSt4);
-    }
-
-    const bool isHv = (hwCfg & 0x02u) != 0;
-    // claude 12-08 (crisp): fuxi-hap-vmax-mv=<mV> for A/B on short taps; default the DT's 1200 mV, never above 2000 mV.
-    unsigned vmaxMv = kFuxiVmaxMv;
-    (void)PE_parse_boot_argn("fuxi-hap-vmax-mv", &vmaxMv, sizeof vmaxMv);
-    if (vmaxMv < 600u) vmaxMv = 600u;
-    if (vmaxMv > 2000u) vmaxMv = 2000u;
-    const uint8_t vmaxReg = (uint8_t)(vmaxMv / (isHv ? 50u : 32u));
-    const uint32_t tlraCode = kFuxiTlraUs / 5u;  // 1176 = 0x498
-
-    bool ok = true;
-    bool sdamOk = false;
-    if (gApidSdam >= 0) {
-        sdamOk = spmiWrite(gApidSdam, kPbsArgReg, kHapVregOnVal) &&
-                 spmiWrite(gApidSdam, kPbsTrigSetReg, 0x01);
-        IOSleep(5);
-        gBoostOn = sdamOk;   // claude 12-08 (crisp): the first tap need not trigger it again
-    }
-    ok = ok && spmiWrite(gApidCfg, kHapCfgFaultClr, 0x07);
-    ok = ok && spmiWrite(gApidCfg, kHapCfgVmax, vmaxReg);
-    ok = ok && spmiWrite(gApidCfg, kHapCfgDrvWfSel, 0x01);      // WF_SINE = 1, 2's complement
-    // claude 12-08 (crisp): BRAKE_MODE bits 7:6 (qcom-hv-haptics: OL 0, CL 1, PREDICT 2, AUTO 3; its DT default is AUTO), sine gain
-    // x1, BRAKE_WF_SEL WF_SINE = 1. The old 0x41 was CL_BRAKE with no brake samples written: no braking, a soft tap with a tail.
-    unsigned brake = 3;
-    (void)PE_parse_boot_argn("fuxi-hap-brake", &brake, sizeof brake);
-    if (brake > 3) brake = 3;
-    ok = ok && spmiWrite(gApidCfg, kHapCfgBrakeMode, (uint8_t)(brake << 6 | 0x01u));
-    ok = ok && spmiWrite(gApidCfg, kHapCfgTlraOlHigh, (uint8_t)((tlraCode >> 8) & 0x0fu));
-    ok = ok && spmiWrite(gApidCfg, kHapCfgTlraOlLow, (uint8_t)(tlraCode & 0xffu));
-    ok = ok && spmiWrite(gApidCfg, kHapCfgVsetCfg, 0x00);       // internal hBoost VREG_RDY
-    ok = ok && spmiWrite(gApidCfg, kHapCfgEnCtl, 0x80);         // HAPTICS_EN
-
-    IOLog("[fuxi-haptics] init=%d cfg=%d ptn=%d hbst=%d sdam=%d(ok=%d) rev=0x%x hw=0x%x hv=%d fault=0x%x hpwr=0x%x hbst(r=0x%x f=0x%x e=0x%x s=0x%x) vmax=%u\n",
-          ok ? 1 : 0, cfgApid, ptnApid, hbstApid, sdamApid, sdamOk ? 1 : 0, rev1, hwCfg, isHv ? 1 : 0, fault, hpwr, hRev, hFol, hEn, hSt4, vmaxReg);
-    return ok;
-}
-
-void initThread(void *, wait_result_t) {
-    IOSleep(15000);  // after early-boot serial burst so [fuxi-haptics] logs are never dropped
+    started = true;
+    gMode = mode;
     gLock = IOLockAlloc();
-    if (!gLock) { thread_terminate(current_thread()); return; }
-    if (!initHardware()) { thread_terminate(current_thread()); return; }
-    gReady = true;
-    thread_t wd = nullptr;
-    if (kernel_thread_start(watchdogThread, nullptr, &wd) == KERN_SUCCESS) thread_deallocate(wd);
-    // 250 ms boot pulse at 100% of fuxi 1200 mV vmax; sample hpwr/fault WHILE playing.
-    IOLockLock(gLock);
-    hwPlayLocked(0x7fu, 250u);
-    IOLockWakeup(gLock, &gStopDeadline, false);
-    IOLockUnlock(gLock);
-    IOSleep(80);
-    uint8_t faultMid = 0, hpwrMid = 0, playMid = 0, hEnMid = 0;
-    (void)spmiRead(gApidCfg, kHapCfgFaultSts, &faultMid);
-    (void)spmiRead(gApidCfg, kHapCfgHpwrIntf, &hpwrMid);
-    (void)spmiRead(gApidCfg, kHapCfgSpmiPlay, &playMid);
-    if (gApidHbst >= 0) (void)spmiRead(gApidHbst, kHapHbstVregEn, &hEnMid);
-    IOSleep(250);
-    uint8_t faultAfter = 0, hpwrAfter = 0;
-    (void)spmiRead(gApidCfg, kHapCfgFaultSts, &faultAfter);
-    (void)spmiRead(gApidCfg, kHapCfgHpwrIntf, &hpwrAfter);
-    IOLog("[fuxi-haptics] boot-buzz mid(play=0x%x fault=0x%x hpwr=0x%x hEn=0x%x) after(fault=0x%x hpwr=0x%x)\n",
-          playMid, faultMid, hpwrMid, hEnMid, faultAfter, hpwrAfter);
-    thread_terminate(current_thread());
+    if (!gLock) { native_haptics_stats[0] = -1; return; }
+    thread_t th = nullptr;
+    if (kernel_thread_start(workerThread, nullptr, &th) == KERN_SUCCESS && th) {
+        thread_deallocate(th);
+    } else {
+        native_haptics_stats[0] = -2;
+    }
 }
-}  // namespace
 
-static uint32_t gSetCalls = 0, gSetMaxAmp = 0;
-// fuxi 2026-12-08 (Claude), stage 8 "no felt haptics": the HAL sends the Actuator stream's block peak (0..127) for 16 ms blocks.
-// iOS UI taps are short transients, so most requests are one or two 16 ms blocks at a fraction of full scale (amp 14..83 seen);
-// on the PM8550B LRA (175 Hz, 5.9 ms period, 1200 mV vmax) that is two or three cycles at a low level and is not felt, while the
-// 250 ms full-scale boot pulse is. Shape each request: gain (fuxi-hap-gain, percent, default 200), a floor for any non-zero
-// request (fuxi-hap-floor, default 64 = half scale) and a minimum duration (fuxi-hap-min-ms, default 15 ms since 12-08, was 30 ms, about five cycles,
-// enough for the LRA to ring up). fuxi-hap-gain=100 fuxi-hap-floor=1 fuxi-hap-min-ms=10 gives the old behaviour.
-static uint32_t hapArg(const char *name, uint32_t fallback) {
-    uint32_t v = 0;
-    return PE_parse_boot_argn(name, &v, sizeof v) ? v : fallback;
-}
-extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms) {
-    if (!gReady || !gLock) return -1;
-    static uint32_t gain = 0, floorAmp = 0, minMs = 0;
-    if (!gain) {
-        gain = hapArg("fuxi-hap-gain", 200); if (!gain) gain = 100;
-        floorAmp = hapArg("fuxi-hap-floor", 64); if (floorAmp > 0x7fu) floorAmp = 0x7fu;
-        minMs = hapArg("fuxi-hap-min-ms", 15); if (minMs > 250) minMs = 250;   // claude 12-08 (crisp): was 30
-    }
-    const uint32_t asked = amp;
-    if (amp) {
-        amp = amp * gain / 100u;
-        if (amp < floorAmp) amp = floorAmp;
-        if (amp > 0x7fu) amp = 0x7fu;
-        if (duration_ms < minMs) duration_ms = minMs;
-    }
-    if (asked > gSetMaxAmp) gSetMaxAmp = asked;
-    // The first 12 requests, then one line per 64 so later UI taps are visible without flooding the debug port.
-    if (gSetCalls < 12 || (gSetCalls & 63) == 0)
-        IOLog("[fuxi-haptics] set #%u amp=%u->%u dur=%u (max asked %u)\n", gSetCalls, asked, amp, duration_ms, gSetMaxAmp);
-    ++gSetCalls;
+extern "C" int fuxi_haptics_tap(uint32_t strength_milli) {
+    if (native_haptics_stats[0] < 3 || !gLock) return -19;
     IOLockLock(gLock);
-    hwPlayLocked(amp, duration_ms);
+    gReq.pending = 1;
+    gReq.is_tap = 1;
+    gReq.strength_milli = strength_milli;
+    gReq.duration_ms = 0;
     IOLockWakeup(gLock, &gStopDeadline, false);
     IOLockUnlock(gLock);
     return 0;
 }
 
-extern "C" void fuxi_haptics_probe(void) {
-    unsigned disable = 0;
-    if (PE_parse_boot_argn("no-haptics", &disable, sizeof disable) && disable) return;
-    thread_t th = nullptr;
-    if (kernel_thread_start(initThread, nullptr, &th) == KERN_SUCCESS) thread_deallocate(th);
+extern "C" int fuxi_haptics_pulse(uint32_t strength_milli, uint32_t duration_ms) {
+    if (native_haptics_stats[0] < 3 || !gLock) return -19;
+    IOLockLock(gLock);
+    gReq.pending = 1;
+    gReq.is_tap = 0;
+    gReq.strength_milli = strength_milli;
+    gReq.duration_ms = duration_ms;
+    IOLockWakeup(gLock, &gStopDeadline, false);
+    IOLockUnlock(gLock);
+    return 0;
+}
+
+extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms) {
+    if (native_haptics_stats[0] < 3 || !gLock) return -19;
+    if (amp == 0u || duration_ms == 0u) {
+        IOLockLock(gLock);
+        gReq.stream_pending = 0;
+        gReq.stop_req = 1;
+        IOLockWakeup(gLock, &gStopDeadline, false);
+        IOLockUnlock(gLock);
+        return 0;
+    }
+    if (amp > FUXI_HAP_MAX_SINE_AMP) amp = FUXI_HAP_MAX_SINE_AMP;
+    if (duration_ms < 12u) duration_ms = 12u;
+    if (duration_ms > 500u) duration_ms = 500u;
+    static volatile uint32_t gSetCalls = 0;
+    const uint32_t n = __atomic_fetch_add(&gSetCalls, 1u, __ATOMIC_RELAXED);
+    if (n < 16u) {
+        printf("[fuxi-haptics] stream #%u amp=%#x dur=%ums\n", n, amp, duration_ms);
+    }
+    IOLockLock(gLock);
+    gReq.stream_pending = 1;
+    gReq.stop_req = 0;
+    gReq.stream_amp = (uint8_t)amp;
+    gReq.stream_dur_ms = duration_ms;
+    IOLockWakeup(gLock, &gStopDeadline, false);
+    IOLockUnlock(gLock);
+    return 0;
 }
