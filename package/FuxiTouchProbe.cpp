@@ -548,6 +548,11 @@ static uint16_t stallUs100(uint64_t now, uint64_t &prev) {   // CPU time since t
     const uint64_t v = ns / 100000ull;
     return (uint16_t)(v > 65535 ? 65535 : v);
 }
+static bool stackDumps() {
+    static int on = -1;
+    if (on < 0) {unsigned v = 0; PE_parse_boot_argn("tstk", &v, sizeof v); on = v != 0;}
+    return on != 0;
+}
 static void stallSample(unsigned t, uint32_t flips) {
     if (!gStore && !(gStore = (StallStore *)IOMallocZeroData(sizeof(StallStore)))) return;
     fuxi_tsim_proc p[2];
@@ -567,7 +572,7 @@ static void stallSample(unsigned t, uint32_t flips) {
     BusySample &b = gStore->busy[gStallN];
     b = {};
     if (s.flips || !t) gStillRun = 0; else if (gStillRun < 255) ++gStillRun;
-    if (gStillRun == 8 && t < 900 && gStkDumps < 10) {++gStkDumps; fuxi_tsim_stacks(gStkApp, &gStore->stk);}
+    if (gStillRun == 8 && t < 900 && gStkDumps < 10 && stackDumps()) {++gStkDumps; fuxi_tsim_stacks(gStkApp, &gStore->stk);}
     if (s.flips) gBusyBase = false;
     else {   // still screen: the first such sample only stores the times, the next ones name the busiest process since then
         fuxi_tsim_busy q;
@@ -624,6 +629,9 @@ extern "C" bool fuxi_buttons_click_power(void);   // FuxiButtonProbe: one 80 ms 
 // claude 12-16: pulling the lock screen down stops for 30-48 ms at about 150 ms, every time. Who is at work then: the user stacks of
 // SpringBoard and the render server once the screen has been still for 17 ms, and again at 27 ms, while the finger moves.
 static void stillDump(unsigned k, unsigned u, unsigned still) {
+    // claude 12-16 evening: off unless tstk=1. The prints run in the thread that moves the finger, which then stands still: the 130 ms
+    // "pause" at the start of today-in was this (24 ms in the one drag after the 48 dumps were used up).
+    if (!stackDumps()) return;
     static unsigned dumps, n, lastK = ~0u;
     if (k != lastK) {lastK = k; n = 0;}
     if (!gStore || n >= 2 || dumps >= 48 || still < 17 + n * 10) return;
