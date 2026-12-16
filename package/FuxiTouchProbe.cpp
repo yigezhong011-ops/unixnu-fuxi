@@ -442,19 +442,27 @@ static void touchTune(Session &s) {
 }
 // One line per real stroke: how often the panel reported while a finger moved.
 static void strokeStat(unsigned contacts, unsigned before) {
-    static uint64_t first, last, longest; static unsigned reports, lines;
+    static uint64_t first, last, longest, longestAt; static unsigned reports, lines, over12, over20; static int lx, ly, gapMove;
     const uint64_t now = mach_absolute_time();
-    if (contacts && !before) {first = last = now; longest = 0; reports = 0; return;}
+    if (contacts && !before) {first = last = now; longest = longestAt = 0; reports = over12 = over20 = 0; gapMove = 0; lx = native_touch_last_x; ly = native_touch_last_y; return;}
     if (!before) return;
-    if (now - last > longest) longest = now - last;
+    {
+        uint64_t stepNs = 0; absolutetime_to_nanoseconds(now - last, &stepNs);
+        if (stepNs > 12000000ull) ++over12;
+        if (stepNs > 20000000ull) ++over20;
+        const int dx = native_touch_last_x - lx, dy = native_touch_last_y - ly;
+        if (now - last > longest) {longest = now - last; longestAt = last - first; gapMove = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);}
+        lx = native_touch_last_x; ly = native_touch_last_y;
+    }
     last = now; ++reports;
     if (contacts) return;
-    uint64_t ns = 0, gap = 0;
+    uint64_t ns = 0, gap = 0, at = 0;
+    absolutetime_to_nanoseconds(longestAt, &at);
     absolutetime_to_nanoseconds(now - first, &ns); absolutetime_to_nanoseconds(longest, &gap);
     if (ns >= 100000000ull && lines < 200) {
         ++lines;
-        printf("[fuxi-touch] stroke %llu ms, %u reports, %llu Hz, longest gap %llu us\n", (unsigned long long)(ns / 1000000ull), reports,
-               (unsigned long long)(reports * 1000000000ull / ns), (unsigned long long)(gap / 1000ull));
+        printf("[fuxi-touch] stroke %llu ms, %u reports, %llu Hz, longest gap %llu us at %llu ms (moved %d), over 12 ms %u, over 20 ms %u\n", (unsigned long long)(ns / 1000000ull), reports,
+               (unsigned long long)(reports * 1000000000ull / ns), (unsigned long long)(gap / 1000ull), (unsigned long long)(at / 1000000ull), gapMove, over12, over20);
     }
 }
 static bool drain(Session &s) {
@@ -504,6 +512,7 @@ static bool drain(Session &s) {
 // Real touches are not read while it runs. [fuxi-tsim] lines say when it starts and ends and how many swipes it made.
 static unsigned gSimStartS;
 static bool gSimApps;
+static bool gSimPull;    // claude 12-16: fuxi-tsim >= 3000: unlock, then pull the lock screen down and push it up again every 3 s
 static bool gSimStore;   // claude 12-13: fuxi-tsim >= 2000: unlock, open App Store once and leave it open
 // claude 12-11: per-tap samples of SpringBoard/backboardd and the GPU while an app opens (BootProcessProbe.c fuxi_tsim_probe).
 extern "C" {
@@ -622,7 +631,7 @@ static bool simTick(Session &s) {
     static bool down;
     if (state == 2) return false;
     if (state == 0) {state = 1; printf("[fuxi-tsim] start at %u s: 2 unlock swipes, then %s for 90 s\n", gSimStartS,
-                                       gSimStore ? "App Store tap" : gSimApps ? "dock app open/close" : "page swipes");}
+                                       gSimPull ? "lock screen pulls" : gSimStore ? "App Store tap" : gSimApps ? "dock app open/close" : "page swipes");}
     fts_point pt = {};
     bool touch = false;
     if (ms >= (gSimApps ? 150000u : 90000u)) {   // 12-12: app mode 150 s
@@ -651,6 +660,33 @@ static bool simTick(Session &s) {
     if (ms < 2000) {   // unlock: bottom edge up to mid screen in 250 ms, at 0 and at 1 s
         const unsigned t = ms % 1000;
         if (t < 250) {touch = true; pt.x = 5400; pt.y = 23800 - (int)(t * 11000 / 250);}
+    } else if (gSimPull) {
+        // claude 12-16 (user: pulling the lock screen down stutters): every 3 s an even 500 ms drag from the top edge to the bottom,
+        // and at 1500 ms the same drag back up. A report every 8 ms, so unevenness seen here does not come from the panel. For each
+        // drag: flips while the finger moves, flips after it, the longest pause and where; the stall samples say who was busy.
+        static unsigned k, phase0 = 2, flips0, last, lastMs, during, after, maxGap, maxGapAt, firstMs;
+        static bool open;
+        const unsigned t = (unsigned)((ms - 2000) % 3000), half = t >= 1500, u = half ? t - 1500 : t, flips = native_legacy_direct[0];
+        if (half != phase0) {
+            if (open) {
+                printf("[fuxi-tsim] pull %u %s: first flip %u ms, %u flip steps while dragging, %u after, longest pause %u ms at %u ms, %u frames\n",
+                       k, phase0 ? "up" : "down", firstMs, during, after, maxGap, maxGapAt, flips - flips0);
+                stallReport(k, maxGapAt, maxGap); ++k;
+            }
+            open = true; phase0 = half; flips0 = last = flips; lastMs = firstMs = during = after = maxGap = maxGapAt = 0;
+            gStkApp = (uint8_t)k; gStallN = 0; stallSample(0, flips); gStallN = 0;
+        }
+        if (gStallN < kStallSamples && u >= (gStallN + 1) * kStallStepMs) stallSample(u, flips);
+        if (flips != last) {
+            last = flips; if (u < 500) ++during; else ++after;
+            if (!firstMs) firstMs = u; else if (u - lastMs > maxGap && lastMs < 500) {maxGap = u - lastMs; maxGapAt = lastMs;}
+            lastMs = u;
+        }
+        if (u < 500) {
+            touch = true; pt.x = 3000;
+            const int dy = (int)(u * 22000 / 500);
+            pt.y = half ? 23900 - dy : 100 + dy;
+        }
     } else if (gSimStore) {
         // claude 12-13 (user: test App Store alone): home page 1, grid row 3 column 2 (App Store) at 3 s, 80 ms tap; then nothing,
         // the store stays open so the USB screenshot and the AMS / FairPlay log show whether it loads.
@@ -789,7 +825,8 @@ static void touchThread(void *, wait_result_t) {
         uint32_t seen = gTouchIrqEvents;
         unsigned tick = 0;
         PE_parse_boot_argn("fuxi-tsim", &gSimStartS, sizeof gSimStartS);
-        if (gSimStartS >= 2000) {gSimStore = true; gSimStartS -= 2000;}
+        if (gSimStartS >= 3000) {gSimPull = true; gSimStartS -= 3000;}
+        else if (gSimStartS >= 2000) {gSimStore = true; gSimStartS -= 2000;}
         else if (gSimStartS >= 1000) {gSimApps = true; gSimStartS -= 1000;}
         gSimBaseAbs = mach_absolute_time();
         for (;;) {
