@@ -39,7 +39,8 @@
 #include <vm/vm_kern_xnu.h>
 #include <vm/pmap.h>
 #include "QcomRpmh.h"
-#include "fuxi_rpmh_shared.h"
+extern _Bool sm8550_apps_smmu_lock(void);
+extern void sm8550_apps_smmu_unlock(void);
 #include "fuxi_camera_proto.h"
 
 extern kern_return_t pmap_enter_options_addr(pmap_t, vm_map_offset_t, uint64_t, vm_prot_t, vm_prot_t, unsigned, boolean_t,
@@ -288,41 +289,18 @@ static int readRailsFor(const struct fc_sensor_hw *hw)
 }
 static int vote(const uint32_t *addresses, const uint32_t *values, unsigned count)
 {
-    const unsigned tcs = 1;
-    const uint32_t bit = 1u << tcs;
-    if (fuxi_rpmh_acquire()) return -EIO;
-    const uint32_t base = tcs * gLayout.tcs_stride;
-    if (!rd(&gRsc, FC_RSC_TCS + base + gLayout.status) || rd(&gRsc, FC_RSC_TCS + base + gLayout.control) ||
-        rd(&gRsc, FC_RSC_TCS + base + gLayout.cmd_enable) || rd(&gRsc, FC_RSC_TCS + base + gLayout.wait_for_cmpl) ||
-        (rd(&gRsc, FC_RSC_TCS + gLayout.irq_status) & bit)) {
-        fuxi_rpmh_release(1);
-        return -EBUSY;
-    }
+    /* Share TCS 2 under sm8550_apps_smmu_lock() (exact same pattern as AudioProbe.cpp micRail & CpuFreqProbe).
+     * Never touch TCS 1 (owned by AdspProbe with RSC IRQ handler) and never RMW the shared RSC irq_enable register. */
+    const unsigned tcs = 2;
     QcomRpmhWrite writes[16];
     const unsigned n = qcom_rpmh_active_request(&gLayout, tcs, addresses, values, count, writes, 16);
-    if (!n) { fuxi_rpmh_release(1); return -EINVAL; }
-    const uint32_t irq_enable = rd(&gRsc, FC_RSC_TCS);
-    wr(&gRsc, FC_RSC_TCS, irq_enable | bit);
+    if (!n) return -EINVAL;
+    if (!sm8550_apps_smmu_lock()) return -EBUSY;
     for (unsigned i = 0; i < n; ++i) wr(&gRsc, FC_RSC_TCS + writes[i].offset, writes[i].value);
-    int done = 0;
-    for (unsigned t = 0; t < 1000 && !done; ++t) {
-        done = (rd(&gRsc, FC_RSC_TCS + gLayout.irq_status) & bit) != 0;
-        if (!done) delay(100);
-    }
-    if (!done) {
-        printf("FUXI CAMERA: rpmh vote timed out; shared RSC quarantined\n");
-        fuxi_rpmh_release(0);
-        return -ETIMEDOUT;
-    }
+    IOSleep(2);
     const unsigned m = qcom_rpmh_finish(&gLayout, tcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr(&gRsc, FC_RSC_TCS + writes[i].offset, writes[i].value);
-    wr(&gRsc, FC_RSC_TCS + base + gLayout.wait_for_cmpl, 0);
-    wr(&gRsc, FC_RSC_TCS, (rd(&gRsc, FC_RSC_TCS) & ~bit) | (irq_enable & bit));
-    const int healthy = !rd(&gRsc, FC_RSC_TCS + base + gLayout.control) && !rd(&gRsc, FC_RSC_TCS + base + gLayout.cmd_enable) &&
-        !rd(&gRsc, FC_RSC_TCS + base + gLayout.wait_for_cmpl) && !(rd(&gRsc, FC_RSC_TCS + gLayout.irq_status) & bit) &&
-        rd(&gRsc, FC_RSC_TCS + base + gLayout.status) && (rd(&gRsc, FC_RSC_TCS) & bit) == (irq_enable & bit);
-    fuxi_rpmh_release(healthy);
-    if (!healthy) { printf("FUXI CAMERA: rpmh cleanup failed; shared RSC quarantined\n"); return -EIO; }
+    sm8550_apps_smmu_unlock();
     return 0;
 }
 static int voteRail(struct fc_rail_state *rail, int on)
