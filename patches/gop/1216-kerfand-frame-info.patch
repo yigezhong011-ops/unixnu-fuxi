@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 14aa697..9643512 100644
+index 14aa697..f463ade 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -450,6 +450,53 @@ extern "C" OSObject *native_legacy_ioav_color(uint32_t standardType,uint32_t dep
@@ -68,7 +68,26 @@ index 14aa697..9643512 100644
          if(snapshotPin.active()) {
              const uint64_t seq=seqOf(request);
              const void *wouldReturn=seq?scanReturn.peekRetired(seq):nullptr;
-@@ -2091,6 +2142,69 @@ public:
+@@ -1394,7 +1445,17 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
+         if(gopVsyncPll && vsyncInterval && vsyncPllMaxSlew && vsyncPllAnchor &&
+            now>=vsyncPllAnchor && (now-vsyncPllAnchor)<=vsyncInterval*16ull && vsyncNext>vsyncPllAnchor) {
+-            const uint64_t rem=(vsyncNext-vsyncPllAnchor)%vsyncInterval;
++            // fuxi: ported from Kerfand/UniXNU-fuxi r311: the render server's vsync leads the latch (a phone's vsync offset), so a
++            // frame that takes a little over one interval from its vsync to GPU done still makes the next latch. vlead=<us>, default 0.
++            static int leadUs=-1;
++            if(leadUs<0) {
++                static const char kLead[] __attribute__((section("__DATA_CONST,__const")))="vlead";
++                unsigned v=0;PE_parse_boot_argn(kLead,&v,sizeof v);leadUs=v<=8000?int(v):0;
++                if(leadUs)IOLog("fuxi vlead: %d us\n",leadUs);
++            }
++            uint64_t leadAbs=0;nanoseconds_to_absolutetime(uint64_t(leadUs)*1000ull,&leadAbs);
++            if(leadAbs>=vsyncInterval/2)leadAbs=0;
++            const uint64_t rem=(vsyncNext+leadAbs-vsyncPllAnchor)%vsyncInterval;
+             if(rem<=vsyncInterval/2) {
+                 uint64_t step=rem/2;
+                 if(step>vsyncPllMaxSlew)step=vsyncPllMaxSlew;
+@@ -2091,6 +2152,69 @@ public:
          return kIOReturnSuccess;
      }
      IOReturn notifyCrcReady(uint32_t) override {return kIOReturnSuccess;}
@@ -138,7 +157,7 @@ index 14aa697..9643512 100644
  #else
      IOReturn collectCompletionReports(uint32_t,void *,uint32_t *count,uint32_t) override {
          // The original completion helper passes null optional outputs and
-@@ -2211,6 +2325,13 @@ public:
+@@ -2211,6 +2335,13 @@ public:
          if(index>=3)return kIOReturnBadArgument;
          memcpy(key,kKeys[index],sizeof(kKeys[index]));
          return kIOReturnSuccess;
