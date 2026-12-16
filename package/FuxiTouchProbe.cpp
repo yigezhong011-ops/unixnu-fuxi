@@ -569,7 +569,21 @@ static bool simTick(Session &s) {
     uint64_t nowNs = 0;
     absolutetime_to_nanoseconds(mach_absolute_time() - gSimBaseAbs, &nowNs);
     const uint64_t startNs = (uint64_t)gSimStartS * 1000000000ull;
-    if (nowNs < startNs) return false;
+    if (nowNs < startNs) {
+        // fuxi 12-16: Auto-Lock works since daily-v3, so a simulation that starts at 120 s found the screen off. Keep it on without
+        // touching any setting: from 12 s to 3 s before the start, an 80 ms tap every 5 s at the left edge, half way down.
+        static bool keepDown;
+        const uint64_t at = nowNs / 1000000ull;
+        const bool keep = at >= 12000 && nowNs + 3000000000ull < startNs && at % 5000 < 80;
+        if (!keep && !keepDown) return false;
+        fts_point edge = {};
+        if (keep) {edge.x = 300; edge.y = 12000;}
+        if (keep != keepDown) {
+            if (keep && at < 17000) printf("[fuxi-tsim] keeping the screen on until %u s\n", gSimStartS);
+            keepDown = keep; native_touch_contacts = keep ? 1 : 0; publish(s, keep ? 1 : 0, &edge);
+        }
+        return true;
+    }
     const uint64_t ms = (nowNs - startNs) / 1000000ull;
     static unsigned state, swipes;   // state 0 before, 1 running, 2 done
     static bool down;
