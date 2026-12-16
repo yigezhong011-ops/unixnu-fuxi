@@ -351,6 +351,17 @@ def main():
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_ShengAudioService.cpp', OUT / 'ShengAudioService.o', OUT / 'ShengAudioService.late.o'])
     adsp_objects.append(OUT / 'ShengAudioService.late.o')
+    # Camera HAL Stage 1 (opt-in boot-arg camera=1): AppleCamera IOKit service registers late via FuxiCameraProbe.
+    compile_from_record(cxx_rec, pkg / 'FuxiCameraProbe.cpp', OUT / 'FuxiCameraProbe.o', extra=adsp_inc, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', extra=adsp_inc, is_cpp=True)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', OUT / 'FuxiCameraService.late.o'])
+    camera_objects = [OUT / 'FuxiCameraProbe.o', OUT / 'FuxiCameraService.late.o']
+    # Camera Stage 2 (MIT scyx2611/fuxi-ios /dev/fuxi-camera, default fuxicamera=0 OFF):
+    cam_c_inc = ['-I', pkg, '-DFUXI=1', '-Wno-error', '-w']
+    for stem in ('fuxi_rpmh_shared', 'fuxi_camera', 'FuxiCameraHwProbe'):
+        compile_from_record(bsd_rec, pkg / (stem + '.c'), OUT / (stem + '.o'), extra=cam_c_inc, is_cpp=False)
+        camera_objects.append(OUT / (stem + '.o'))
     for stem in ('QcomMdt', 'FatVolume', 'QcomQrtr', 'ShengQrtr', 'QcomSmem', 'QcomSmp2p', 'QcomGlink', 'QcomQmp', 'ShengBattmgr', 'ShengChargeAuth',
                  'ShengGpr', 'ShengAudioReach', 'FuxiCs35l41', 'FuxiAudioRt', 'GeniI2c'):
         compile_from_record(c_rec, pkg / (stem + '.c'), OUT / (stem + '.o'), extra=adsp_inc, is_cpp=False)
@@ -449,6 +460,7 @@ def main():
         *video_objects,
         *bt_objects,
         *modem_objects,
+        *camera_objects,
     ]
     run(['xcrun', 'ar', 'rcs', archive, *objects])
     (OUT / 'build-report.json').write_text(json.dumps({

@@ -1,0 +1,49 @@
+Allow cameracaptured and mediaserverd to open/read/write /dev/fuxi-camera past Seatbelt.
+Zero-overhead fast path: immediately returns FALSE unless vnode_vtype(vp) == VCHR.
+
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -951,6 +951,19 @@
+ 	    (!canonical[size] || canonical[size] == '/');
+ }
+ 
++static boolean_t
++fuxi_camera_dev_allowed(vnode_t vp)
++{
++	if (!vp || vnode_vtype(vp) != VCHR) return FALSE;
++	char name[32];
++	proc_selfname(name, sizeof(name));
++	if (strcmp(name, "cameracaptured") != 0 && strcmp(name, "mediaserverd") != 0) return FALSE;
++	char path[64];
++	int len = sizeof(path);
++	if (vn_getpath(vp, path, &len) != 0) return FALSE;
++	return strcmp(path, "/dev/fuxi-camera") == 0;
++}
++
+ int
+ mac_vnode_check_access(vfs_context_t ctx, struct vnode *vp,
+     int acc_mode)
+@@ -1666,6 +1679,7 @@
+ mac_vnode_check_open(vfs_context_t ctx, struct vnode *vp, int acc_mode)
+ {
+ 	if (native_metal_cache_path(ctx, vp, NULL)) return 0;
++	if (fuxi_camera_dev_allowed(vp)) return 0;
+ 
+ 	kauth_cred_t cred;
+ 	int error;
+@@ -1691,6 +1705,7 @@
+     struct vnode *vp)
+ {
+ 	if (native_metal_cache_path(ctx, vp, NULL)) return 0;
++	if (fuxi_camera_dev_allowed(vp)) return 0;
+ 
+ 	kauth_cred_t cred;
+ 	int error;
+@@ -2139,6 +2154,7 @@
+     struct vnode *vp)
+ {
+ 	if (native_metal_cache_path(ctx, vp, NULL)) return 0;
++	if (fuxi_camera_dev_allowed(vp)) return 0;
+ 
+ 	kauth_cred_t cred;
+ 	int error;
