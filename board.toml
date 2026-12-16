@@ -122,6 +122,9 @@ text_fixups = [
   "VirtualAudio,173350,801d0035,1f2003d5",
   # Round 62, above: its entry was lost in the stage 6 merge (cd1867b), so Playback sessions (ringtones, video) never started the speaker.
   "VirtualAudio,1464e0,81870054,1f2003d5",
+  # From Mrioosts/UniXNU-fuxi (8e8c850): IsVirtualized() (0x31caac, bl MGCopyAnswer IsVirtualDevice) becomes mov x0,#0. With vmm-present=1 it
+  # otherwise turns GetProductID() into the virtual pid 195, so the RoutingManager skips AID8023.
+  "VirtualAudio,31caac,f80a0994,000080d2",
   # VirtualAudio 0x31c330 caches "spatial/cinematic recording capable" = helper() && (acoustic-id >> 4) > 500; 8023 >> 4 = 501, so with
   # acoustic-id 8023 RoutingSettings_N71 (0x395c54, called from 0x1a13f0) builds the spatial-recording subport and throws
   # "cinematicRecordingDSPList && Need a valid DSP config for spatial recording" (0x395e10, the round 94 silence). Its cached load

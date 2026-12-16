@@ -23,8 +23,8 @@
 
 enum {ShengAudioMemoryControl = 0, ShengAudioMemoryOutput = 1, ShengAudioMemoryInput = 2};
 enum {ShengAudioStartOutput = 0, ShengAudioStopOutput = 1, ShengAudioStartInput = 2, ShengAudioStopInput = 3};
-/* Scalar input: the address of CoreAudio's host clock frequency constant in the caller (24 MHz, the timer of Apple's chips); the service
- * sets it to this board's timer frequency. */
+/* Selector 4 rewrites CoreAudio's 24 MHz host-clock constant if booted unscaled (timebase-hz=0).
+ * Selector 5 triggers PM8550B haptics: (amp 0..255, duration_ms). */
 enum {ShengAudioSetHostClock = 4, ShengAudioSetHaptic = 5};
 enum {ShengAudioOutputRunning = 1u << 0, ShengAudioInputRunning = 1u << 1, ShengAudioOutputReady = 1u << 2, ShengAudioInputReady = 1u << 3};
 
@@ -75,7 +75,13 @@ typedef struct {
      * constant was not found, else the kernel's return). */
     volatile uint32_t host_clock;
     volatile int32_t host_clock_result;
+    volatile uint32_t cur_peak;                   /* fuxi: per-log-window output mix peak (reset by kernel halDiagRows) */
 } ShengAudioDiag;
+#if defined(__cplusplus)
+static_assert(sizeof(ShengAudioDiag) <= 512u, "ShengAudioDiag overlaps ShengAudioTrace");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(ShengAudioDiag) <= 512u, "ShengAudioDiag overlaps ShengAudioTrace");
+#endif
 /* After it, every distinct property access in the order the audio server made it: selector, then object << 24 | scope's first byte << 16 |
  * kind (1 set, 0 get) | 2 if it failed. */
 #define SHENG_AUDIO_TRACE_OFFSET 2560u

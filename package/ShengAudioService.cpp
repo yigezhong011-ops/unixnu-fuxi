@@ -9,33 +9,34 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
-#include <pexpert/pexpert.h>
+#include <kern/task.h>
+#include <sys/systm.h>
 #include "ShengAudioAbi.h"
 
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);   // retained; null when absent
 extern "C" int sheng_audio_request(uint32_t selector);                     // 0 accepted
-extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms);
+extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms);       // 0 accepted
 // [0] service state (1 published; negative: the step that failed), [1] opens, [2] closes, [3] requests, [4] refused requests,
-// [5] memory maps
+// [5] memory maps, [6] AHSFirmwareReadyNotifier state (1 published, negative on failure)
 extern "C" {volatile int32_t native_audio_service[10];}
 extern "C" vm_offset_t phystokv(uint64_t pa);
 extern "C" uint64_t pmap_find_pa(void *pmap, uint64_t va);
 // [audio-clock]: the last host clock request: the step it stopped at (0 done, 1 address, 2 prepare, 3 read through the caller, 4 physical
 // address, 5 value), the caller's address, the physical address, the value the caller reads (bits).
 extern "C" {volatile uint64_t native_audio_clock[4];}
+static uint32_t gClockConstPatches = 0;
 
-// CoreAudio takes the host clock to be 24 MHz (the timer of Apple's chips; AudioGetHostClockFrequency and the audio server's IO clock
-// read one constant), so on this board's 19.2 MHz timer the audio server slept 512000 ticks (26.7 ms) for each 1024-frame cycle of
-// 21.3 ms and fell behind until a time stamp pulled it forward (i546: 858 of 1474 cycles 25 to 40 ms apart, skew down to -13052 frames,
-// stutter). The constant lives in the dyld shared cache, on a page with code, so the caller cannot write it; this sets the shared page
-// itself, once for every process. Only a 24 MHz value inside the shared region is changed.
+// Fallback for unscaled 19.2 MHz boots (timebase-hz=0): CoreAudio's host clock constant lives on a read-only __TEXT
+// page (shared cache), so patch its physical page once via phystokv() when kernel timebase differs from 24 MHz.
 static IOReturn setHostClock(task_t task, uint64_t address) {
-    constexpr uint64_t kApple = 0x4176e36000000000ULL;   // 24000000.0
+    constexpr uint64_t kApple = 0x4176e36000000000ULL;     // 24000000.0
+    constexpr uint64_t kAppleInv = 0x3e665e9f80f29212ULL;  // 1.0 / 24000000.0
+    constexpr uint64_t kFuxiInv = 0x3e6bf647612f3696ULL;   // 1.0 / 19200000.0
     native_audio_clock[1] = address;
     native_audio_clock[2] = 0;
     native_audio_clock[3] = 0;
     native_audio_clock[0] = 1;
-    if ((address & 7) || address < 0x180000000ULL || address >= 0x400000000ULL) return kIOReturnBadArgument;
+    if ((address & 7) || address < 0x100000000ULL || address >= 0x0001000000000000ULL) return kIOReturnBadArgument;
     IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(address, 8, kIODirectionOut, task);
     if (!memory) return kIOReturnNoMemory;
     native_audio_clock[0] = 2;
@@ -57,11 +58,21 @@ static IOReturn setHostClock(task_t task, uint64_t address) {
         const uint64_t hz = 1000000000ULL * tb.denom / tb.numer;
         const unsigned top = 63 - (unsigned)__builtin_clzll(hz);
         const uint64_t bits = (uint64_t)(1023 + top) << 52 | ((hz << (52 - top)) & ((1ULL << 52) - 1));
+        uint64_t target = 0;
+        if (seen == kApple || seen == bits) {
+            target = bits;
+        } else if (hz == 19200000ULL && (seen == kAppleInv || seen == kFuxiInv)) {
+            target = kFuxiInv;
+        }
         r = kIOReturnUnsupported;
-        if (*value == seen && (seen == kApple || seen == bits)) {
+        if (target && *value == seen) {
             native_audio_clock[0] = 5;
-            *value = bits;
-            __asm__ volatile("dsb sy" ::: "memory");
+            if (*value != target) {
+                *value = target;
+                __asm__ volatile("dc cvau, %0\ndsb ish\n" :: "r"(value) : "memory");
+                const uint32_t n = __atomic_add_fetch(&gClockConstPatches, 1u, __ATOMIC_RELAXED);
+                IOLog("[fuxi-audio-clk] const #%u va=%#llx -> %#llx\n", n, (unsigned long long)address, (unsigned long long)target);
+            }
             native_audio_clock[0] = 0;
             r = kIOReturnSuccess;
         }
@@ -78,11 +89,6 @@ public:
         // iOS's audio server is sandboxed against unknown user clients; the kernel lets these processes open this service.
         setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd");
         setProperty("IOUserClientClass", "ShengAudioUserClient");
-        // fuxi haptics step 2 (2026-12-08): fuxi-hap-hal=1 lets the HAL plug-in publish its "Actuator" device (VirtualAudio's haptic VAD)
-        // and forward the haptic stream's envelope to ShengAudioSetHaptic. Read by the plug-in once, at Initialize; default 0 (off).
-        uint32_t hapHal = 0;
-        PE_parse_boot_argn("fuxi-hap-hal", &hapHal, sizeof hapHal);
-        setProperty("FuxiHapHal", hapHal, 32);
         registerService();
         return true;
     }
@@ -113,7 +119,7 @@ public:
     }
     IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) override {
         IOBufferMemoryDescriptor *m = sheng_audio_memory(type);
-        if (!m) {native_audio_service[8] = native_audio_service[8] + 1; return kIOReturnBadArgument;}   // fuxi round 40 probe
+        if (!m) {native_audio_service[8] = native_audio_service[8] + 1; return kIOReturnBadArgument;}
         *options = 0;
         *memory = m;   // the caller consumes the reference
         native_audio_service[5] = native_audio_service[5] + 1;
@@ -133,6 +139,16 @@ public:
 };
 OSDefineMetaClassAndStructors(ShengAudioUserClient, IOUserClient)
 
+class AHSFirmwareReadyNotifier : public IOService {
+    OSDeclareDefaultStructors(AHSFirmwareReadyNotifier)
+public:
+    bool startNotifier() {
+        registerService();
+        return true;
+    }
+};
+OSDefineMetaClassAndStructors(AHSFirmwareReadyNotifier, IOService)
+
 // Called by AudioProbe.cpp once the speaker path is ready and this file's classes are registered.
 extern "C" void sheng_audio_service_start(void) {
     ShengAudio *audio = OSTypeAlloc(ShengAudio);
@@ -149,4 +165,24 @@ extern "C" void sheng_audio_service_start(void) {
     }
     native_audio_service[0] = 1;
     audio->release();   // the platform's attachment keeps it
+
+    // AudioToolbox's HapticServerManager defers AVHapticServer (com.apple.audio.hapticd) initialization
+    // until both vzzz->pact is routed AND an IOKit service of class AHSFirmwareReadyNotifier is present.
+    // Publish AHSFirmwareReadyNotifier alongside ShengAudio so haptics and ringtones (FigHapticEngine)
+    // do not stall on NSCocoaErrorDomain 4099; PM8550B HAP525_HV serves the Actuator stream.
+    AHSFirmwareReadyNotifier *ahs = OSTypeAlloc(AHSFirmwareReadyNotifier);
+    if (!ahs || !ahs->init() || !ahs->attach(IOService::getPlatform())) {
+        if (ahs) ahs->release();
+        native_audio_service[6] = -1;
+        return;
+    }
+    if (!ahs->start(IOService::getPlatform()) || !ahs->startNotifier()) {
+        native_audio_service[6] = -2;
+        ahs->detach(IOService::getPlatform());
+        ahs->release();
+        return;
+    }
+    native_audio_service[6] = 1;
+    ahs->release();   // the platform's attachment keeps it
+    IOLog("[fuxi-haptics] AHSFirmwareReadyNotifier published\n");
 }
