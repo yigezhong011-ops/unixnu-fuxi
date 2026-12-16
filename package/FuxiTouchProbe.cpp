@@ -587,7 +587,7 @@ static void stallSample(unsigned t, uint32_t flips) {
 // all threads ms (runnable threads) | backboardd main / all | GPU submits | display flips, CPU in ms since the previous sample.
 static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
     static unsigned reports;
-    if (gap < 100 || reports >= 60 || !gStore) return;
+    if (gap < (gSimScene || gSimPull ? 28u : 100u) || reports >= 60 || !gStore) return;
     ++reports;
     char line[1200];
     int at = snprintf(line, sizeof line, "[fuxi-tsim-stall] app %u pause %u ms at %u ms:", k, gap, gapAt);
@@ -621,6 +621,16 @@ static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
 extern "C" volatile uint32_t native_legacy_direct[14];   // LegacyDisplayProbe: [0] is the display flip count
 static uint64_t gSimBaseAbs;   // the touch loop's start: the arch counter keeps running from power-on (fastboot time included)
 extern "C" bool fuxi_buttons_click_power(void);   // FuxiButtonProbe: one 80 ms power press through the HID sink
+// claude 12-16: pulling the lock screen down stops for 30-48 ms at about 150 ms, every time. Who is at work then: the user stacks of
+// SpringBoard and the render server once the screen has been still for 17 ms, and again at 27 ms, while the finger moves.
+static void stillDump(unsigned k, unsigned u, unsigned still) {
+    static unsigned dumps, n, lastK = ~0u;
+    if (k != lastK) {lastK = k; n = 0;}
+    if (!gStore || n >= 2 || dumps >= 48 || still < 17 + n * 10) return;
+    ++n; ++dumps;
+    printf("[fuxi-still] %u at %u ms, %u ms without a flip\n", k, u, still);
+    fuxi_tsim_stacks(k, &gStore->stk);
+}
 // claude 12-16 (user: the App Library, the page left of the home screen, and dragging the home screen right after an unlock drop frames).
 // Three scenes of 28 s. In each, one step is a 250 ms drag at an even speed and the time until the next; kind -1 only gets to the place.
 // Reported per measured step: flips, steps longer than 12 ms (late) and 20 ms, the longest pause and where.
@@ -664,7 +674,7 @@ static bool simScene(unsigned ms, fts_point &pt) {
             if (gap > maxGap) {maxGap = gap; maxGapAt = lastMs;}
         }
         lastMs = u;
-    }
+    } else if (cur->kind >= 0 && firstMs && u < 400) stillDump(n, u, u - lastMs);
     if (u >= 250) return false;
     pt.x = cur->fromX + (cur->toX - cur->fromX) * (int)u / 250;
     pt.y = cur->fromY + (cur->toY - cur->fromY) * (int)u / 250;
@@ -733,7 +743,7 @@ static bool simTick(Session &s) {
             last = flips; if (u < 500) ++during; else ++after;
             if (!firstMs) firstMs = u; else if (u - lastMs > maxGap && lastMs < 500) {maxGap = u - lastMs; maxGapAt = lastMs;}
             lastMs = u;
-        }
+        } else if (firstMs && u < 500) stillDump(k, u, u - lastMs);
         if (u < 500) {
             touch = true; pt.x = 3000;
             const int dy = (int)(u * 22000 / 500);
