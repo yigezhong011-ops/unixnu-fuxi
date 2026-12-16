@@ -268,6 +268,18 @@ extern "C" void fuxi_buttons_set_sink(void (*sink)(void *, uint32_t), void *cont
     __atomic_store_n(&gSink, sink, __ATOMIC_RELEASE);
 }
 
+// Only for the touch simulation (fuxi-tsim): one power click, the same way the button thread reports a real one.
+extern "C" bool fuxi_buttons_click_power(void) {
+    void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
+    if (!sink) return false;
+    fuxi_cpufreq_display_power(true);
+    fuxi_gpu_display_power(true);
+    sink(gSinkContext, kReportPower);
+    IOSleep(80);
+    sink(gSinkContext, 0);
+    return true;
+}
+
 // Hardware buttons are delivered natively via FuxiHidButtons (IOHIDEventService), not NativeHidInput report 2.
 extern "C" void native_buttons_set_sink(void (*)(void *, uint32_t), void *) {}
 

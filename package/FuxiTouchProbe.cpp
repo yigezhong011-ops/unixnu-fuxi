@@ -564,26 +564,13 @@ static void stallReport(unsigned k, unsigned gapAt, unsigned gap) {
 }           // fuxi-tsim >= 1000: app open/close mode, starting at (value - 1000) s
 extern "C" volatile uint32_t native_legacy_direct[14];   // LegacyDisplayProbe: [0] is the display flip count
 static uint64_t gSimBaseAbs;   // the touch loop's start: the arch counter keeps running from power-on (fastboot time included)
+extern "C" bool fuxi_buttons_click_power(void);   // FuxiButtonProbe: one 80 ms power press through the HID sink
 static bool simTick(Session &s) {
     if (!gSimStartS) return false;
     uint64_t nowNs = 0;
     absolutetime_to_nanoseconds(mach_absolute_time() - gSimBaseAbs, &nowNs);
     const uint64_t startNs = (uint64_t)gSimStartS * 1000000000ull;
-    if (nowNs < startNs) {
-        // fuxi 12-16: Auto-Lock works since daily-v3, so a simulation that starts at 120 s found the screen off. Keep it on without
-        // touching any setting: from 12 s to 3 s before the start, an 80 ms tap every 5 s at the left edge, half way down.
-        static bool keepDown;
-        const uint64_t at = nowNs / 1000000ull;
-        const bool keep = at >= 12000 && nowNs + 3000000000ull < startNs && at % 5000 < 80;
-        if (!keep && !keepDown) return false;
-        fts_point edge = {};
-        if (keep) {edge.x = 300; edge.y = 12000;}
-        if (keep != keepDown) {
-            if (keep && at < 17000) printf("[fuxi-tsim] keeping the screen on until %u s\n", gSimStartS);
-            keepDown = keep; native_touch_contacts = keep ? 1 : 0; publish(s, keep ? 1 : 0, &edge);
-        }
-        return true;
-    }
+    if (nowNs < startNs) return false;
     const uint64_t ms = (nowNs - startNs) / 1000000ull;
     static unsigned state, swipes;   // state 0 before, 1 running, 2 done
     static bool down;
@@ -597,6 +584,23 @@ static bool simTick(Session &s) {
         if (down) {publish(s, 0, &pt); native_touch_contacts = 0; down = false;}
         printf("[fuxi-tsim] done: %u swipes, touch seq %u\n", swipes, native_touch_seq);
         return false;
+    }
+    // fuxi 12-16: Auto-Lock works since daily-v3, so the screen can be off when the simulation starts. If the two unlock swipes did
+    // not move a single frame, press the (virtual) power button once, wait 4 s and unlock again. At most two tries.
+    static unsigned wakeFlips, wakeTries;
+    static bool wakeArmed;
+    if (ms < 1000 && !wakeArmed) {wakeArmed = true; wakeFlips = native_legacy_direct[0];}
+    if (wakeArmed && ms >= 1700 && ms < 2000) {
+        wakeArmed = false;
+        const unsigned moved = native_legacy_direct[0] - wakeFlips;
+        if (moved < 3 && wakeTries < 2) {
+            ++wakeTries;
+            const bool sent = fuxi_buttons_click_power();
+            printf("[fuxi-tsim] screen off (%u flips during the unlock swipes): power click sent=%d, try %u\n", moved, sent, wakeTries);
+            gSimStartS += 6;
+            return false;
+        }
+        printf("[fuxi-tsim] screen on: %u flips during the unlock swipes, power clicks %u\n", moved, wakeTries);
     }
     if (ms < 2000) {   // unlock: bottom edge up to mid screen in 250 ms, at 0 and at 1 s
         const unsigned t = ms % 1000;
