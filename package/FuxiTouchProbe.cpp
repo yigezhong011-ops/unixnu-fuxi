@@ -662,7 +662,7 @@ static bool simTick(Session &s) {
         if (t < 250) {touch = true; pt.x = 5400; pt.y = 23800 - (int)(t * 11000 / 250);}
     } else if (gSimPull) {
         // claude 12-16 (user: pulling the lock screen down stutters): every 3 s an even 500 ms drag from the top edge to the bottom,
-        // and at 1500 ms the same drag back up. A report every 8 ms, so unevenness seen here does not come from the panel. For each
+        // and at 1500 ms the same drag back up. Reports on even deadlines, so unevenness seen here does not come from the panel. For each
         // drag: flips while the finger moves, flips after it, the longest pause and where; the stall samples say who was busy.
         static unsigned k, phase0 = 2, flips0, last, lastMs, during, after, maxGap, maxGapAt, firstMs;
         static bool open;
@@ -831,7 +831,21 @@ static void touchThread(void *, wait_result_t) {
         gSimBaseAbs = mach_absolute_time();
         for (;;) {
             native_touch_loop_step = 1;
-            if (simTick(*s)) {IOSleep(8); continue;}
+            if (simTick(*s)) {
+                // Kerfand/UniXNU-fuxi r387: reports on absolute deadlines. IOSleep(8) gave under 120 reports a second, so a 120 Hz
+                // screen had frames without a move. Every 4 ms; tsim-ms=8 sends every 8 ms instead (what the panel can give at best).
+                static uint64_t next, period;
+                if (!period) {
+                    unsigned stepMs = 4; PE_parse_boot_argn("tsim-ms", &stepMs, sizeof stepMs);
+                    if (stepMs < 2 || stepMs > 20) stepMs = 4;
+                    nanoseconds_to_absolutetime(stepMs * 1000000ull, &period);
+                }
+                const uint64_t now = mach_absolute_time();
+                next = next + period > now ? next + period : now + period;
+                assert_wait_deadline((event_t)&gSimBaseAbs, THREAD_UNINT, next);
+                thread_block(THREAD_CONTINUE_NULL);
+                continue;
+            }
             if (irqArmed) {
                 // FTM5 is delta-driven and stops asserting IRQ when a finger pauses mid-gesture;
                 // emit 60 Hz (16 ms) keepalive reports while contacts are held so SpringBoard's
