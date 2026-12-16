@@ -1320,7 +1320,6 @@ void audioThread(void *, wait_result_t) {
 }  // namespace
 
 // The plug-in's record of unanswered properties (ShengAudioDiag in the control page), for the log.
-extern "C" volatile uint32_t ml_timebase_user_fixups __attribute__((weak));
 extern "C" const ShengAudioDiag *sheng_audio_diag(void) {
     return gAudio.ctl ? reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET) : nullptr;
 }
@@ -1390,7 +1389,7 @@ void halDiagRows() {
         if (++writesQuietTicks < 20u) return; // Throttle progress-only rows to every ~5 s (20 x 250 ms).
     }
     writesQuietTicks = 0;
-    const uint32_t tbFix = &ml_timebase_user_fixups ? ml_timebase_user_fixups : 0u;
+    const uint32_t tbFix = 0u;   // fuxi: the 24 MHz timebase patch (ml_timebase_user_fixups) is not in this tree
     const uint32_t curPeak = __atomic_exchange_n(const_cast<volatile uint32_t *>(&dg->cur_peak), 0u, __ATOMIC_RELAXED);
     const uint32_t dspOut = __atomic_exchange_n(&gWinOutPeak, 0u, __ATOMIC_RELAXED);
     const uint32_t dspIn = __atomic_exchange_n(&gWinInPeak, 0u, __ATOMIC_RELAXED);
